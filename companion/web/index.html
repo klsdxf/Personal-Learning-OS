@@ -1,16 +1,195 @@
 <!doctype html>
 <html lang="zh-CN">
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>学习搭子 · 个人学习空间</title>
-<link rel="stylesheet" href="/style.css">
-<header><div class="brand"><span class="mark" aria-hidden="true">禾</span> 学习搭子</div><span id="mode"></span></header>
-<main><form id="login"><h1>打开学习空间</h1><label>访问密钥<input name="token" type="password" autocomplete="current-password" required></label><button>进入</button></form>
-<div id="workspace" hidden><nav aria-label="工作区"><button data-page="chat">对话</button><button data-page="plan">目标卡</button><button data-page="inbox">消息与预约</button><button data-page="settings">角色与设置</button><button data-page="memory">记忆</button></nav>
-<section id="chat"><div class="top"><h1 id="person">学习搭子</h1><button id="pause">暂停对话</button></div><div class="row"><select id="sessions" aria-label="历史会话"></select><button id="newSession">新对话</button></div><div id="thread" aria-live="polite"></div><form id="speak"><label>聊聊今天想做的事<textarea name="text" required maxlength="4000" rows="2"></textarea></label><button>发送</button></form></section>
-<section id="plan" hidden><h1>目标卡</h1><form id="goal"><label>教学目标 ID<input name="goal_id" required></label><button>读取当前目标</button></form><div id="card"></div></section>
-<section id="inbox" hidden><h1>消息与预约</h1><div id="notices"></div><form id="book"><h2>预约学习</h2><div class="row"><label>本地时间<input type="datetime-local" name="local_datetime" required></label><label>通道<select name="channel"><option value="inbox">站内</option><option value="email">邮件</option></select></label><label>重复小时<select name="fold"><option value="">自动</option><option value="0">第一次</option><option value="1">第二次</option></select></label></div><button>确认预约</button></form><div id="bookings"></div></section>
-<section id="settings" hidden><h1>角色与设置</h1><form id="persona"><h2>角色预览</h2><div class="row"><label>名字<input name="name" required maxlength="40"></label><label>对你的称呼<input name="address" required maxlength="40"></label><label>风格<select name="style"><option>温和</option><option>简洁</option></select></label></div><label>虚构背景<input name="profile" maxlength="500"></label><button>预览角色</button></form><div id="preview"></div>
-<form id="prefs"><h2>联动与提醒</h2><label><input type="checkbox" name="enabled">启用搭子</label><label><input type="checkbox" name="teaching">读取已授权教学摘要</label><label>时区<input name="tzid" required></label><div class="row"><label>静默开始（小时）<input type="number" name="quiet_start" min="0" max="23"></label><label>静默结束（小时）<input type="number" name="quiet_end" min="0" max="23"></label></div><button>保存设置</button></form>
-<form id="channels"><h2>通道授权</h2><label>通道<select name="channel"><option value="inbox">站内</option><option value="email">已验证邮箱</option></select></label><div id="reasons"></div><button>保存授权</button></form><div class="row"><button id="unpause">恢复提醒</button><button id="logout">退出</button></div></section>
-<section id="memory" hidden><h1>角色记忆</h1><div id="memories"></div><div class="row"><button id="export">导出个人记录</button><button id="clear">清除搭子历史</button></div></section></div>
-<p id="status" role="status"></p></main><script src="/app.js" defer></script></html>
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>学习搭子 · 个人学习空间</title>
+  <link rel="stylesheet" href="/style.css" />
+  <header>
+    <div class="brand">
+      <span class="mark" aria-hidden="true">禾</span> 学习搭子
+    </div>
+    <span id="mode"></span>
+  </header>
+  <main>
+    <form id="login">
+      <h1>打开学习空间</h1>
+      <label
+        >访问密钥<input
+          name="token"
+          type="password"
+          autocomplete="current-password"
+          required /></label
+      ><button>进入</button>
+    </form>
+    <div id="workspace" hidden>
+      <nav aria-label="工作区">
+        <button data-page="chat">对话</button
+        ><button data-page="plan">目标卡</button
+        ><button data-page="inbox">消息与预约</button
+        ><button data-page="settings">角色与设置</button
+        ><button data-page="memory">记忆</button>
+      </nav>
+      <section id="chat">
+        <div class="top">
+          <h1 id="person">学习搭子</h1>
+          <button id="pause">暂停对话</button>
+        </div>
+        <div class="row">
+          <select id="sessions" aria-label="历史会话"></select
+          ><button id="newSession">新对话</button>
+        </div>
+        <div id="thread" aria-live="polite"></div>
+        <form id="speak">
+          <label
+            >聊聊今天想做的事<textarea
+              name="text"
+              required
+              maxlength="4000"
+              rows="2"
+            ></textarea></label
+          ><button>发送</button>
+        </form>
+      </section>
+      <section id="plan" hidden>
+        <h1>目标卡</h1>
+        <form id="goal">
+          <label>教学目标 ID<input name="goal_id" required /></label
+          ><button>读取当前目标</button>
+        </form>
+        <div id="card"></div>
+      </section>
+      <section id="inbox" hidden>
+        <h1>消息与预约</h1>
+        <div id="notices"></div>
+        <form id="book">
+          <h2>预约学习</h2>
+          <div class="row">
+            <label
+              >本地时间<input
+                type="datetime-local"
+                name="local_datetime"
+                required /></label
+            ><label
+              >通道<select name="channel">
+                <option value="inbox">站内</option>
+                <option value="email">邮件</option>
+              </select></label
+            ><label
+              >重复小时<select name="fold">
+                <option value="">自动</option>
+                <option value="0">第一次</option>
+                <option value="1">第二次</option>
+              </select></label
+            >
+          </div>
+          <button>确认预约</button>
+        </form>
+        <div id="bookings"></div>
+      </section>
+      <section id="settings" hidden>
+        <h1>角色与设置</h1>
+        <form id="persona">
+          <h2>角色预览</h2>
+          <div class="row">
+            <label>名字<input name="name" required maxlength="40" /></label
+            ><label
+              >对你的称呼<input name="address" required maxlength="40" /></label
+            ><label
+              >风格<select name="style">
+                <option>温和</option>
+                <option>简洁</option>
+              </select></label
+            >
+          </div>
+          <label>虚构背景<input name="profile" maxlength="500" /></label
+          ><button>预览角色</button>
+        </form>
+        <div id="preview"></div>
+        <form id="prefs">
+          <h2>联动与提醒</h2>
+          <label><input type="checkbox" name="enabled" />启用搭子</label
+          ><label
+            ><input type="checkbox" name="teaching" />读取已授权教学摘要</label
+          ><label>时区<input name="tzid" required /></label>
+          <div class="row">
+            <label
+              >静默开始（小时）<input
+                type="number"
+                name="quiet_start"
+                min="0"
+                max="23" /></label
+            ><label
+              >静默结束（小时）<input
+                type="number"
+                name="quiet_end"
+                min="0"
+                max="23"
+            /></label>
+          </div>
+          <div class="row">
+            <label
+              >普通提醒每日上限<input
+                name="daily_cap"
+                type="number"
+                min="0"
+                max="168"
+                required
+            /></label>
+            <label
+              >普通提醒每周上限<input
+                name="weekly_cap"
+                type="number"
+                min="0"
+                max="168"
+                required
+            /></label>
+            <label
+              >每日总上限（含预约）<input
+                name="total_cap"
+                type="number"
+                min="0"
+                max="168"
+                required
+            /></label>
+            <label
+              >普通提醒间隔（小时）<input
+                name="cooldown_hours"
+                type="number"
+                min="0"
+                max="168"
+                required
+            /></label>
+          </div>
+          <button>保存设置</button>
+        </form>
+        <form id="channels">
+          <h2>通道授权</h2>
+          <label
+            >通道<select name="channel">
+              <option value="inbox">站内</option>
+              <option value="email">已验证邮箱</option>
+            </select></label
+          >
+          <div id="reasons"></div>
+          <button>保存授权</button>
+        </form>
+        <div class="row">
+          <button id="unpause">恢复提醒</button
+          ><button id="logout">退出</button>
+        </div>
+      </section>
+      <section id="memory" hidden>
+        <h1>角色记忆</h1>
+        <div id="memories"></div>
+        <div class="row">
+          <button id="export">导出个人记录</button
+          ><button id="clear">清除搭子历史</button>
+        </div>
+      </section>
+    </div>
+    <p id="status" role="status"></p>
+  </main>
+  <script src="/app.js" defer></script>
+</html>

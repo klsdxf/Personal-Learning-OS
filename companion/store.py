@@ -1,4 +1,5 @@
 """All user data and command receipts participate in the same SQLite transaction."""
+
 import hashlib
 import json
 import os
@@ -49,13 +50,19 @@ class Store:
         self.db, self.owner = db, owner
 
     def all(self, kind):
-        return [json.loads(r[0]) for r in self.db.execute(
-            "SELECT body FROM records WHERE owner=? AND kind=? ORDER BY rowid",
-            (self.owner, kind))]
+        return [
+            json.loads(r[0])
+            for r in self.db.execute(
+                "SELECT body FROM records WHERE owner=? AND kind=? ORDER BY rowid",
+                (self.owner, kind),
+            )
+        ]
 
     def get(self, kind, id):
-        row = self.db.execute("SELECT body FROM records WHERE owner=? AND kind=? AND id=?",
-                              (self.owner, kind, id)).fetchone()
+        row = self.db.execute(
+            "SELECT body FROM records WHERE owner=? AND kind=? AND id=?",
+            (self.owner, kind, id),
+        ).fetchone()
         if row is None:
             fail("NOT_FOUND", 404)
         return json.loads(row[0])
@@ -65,51 +72,89 @@ class Store:
         data.setdefault("id", uid())
         data.setdefault("created_at", now().isoformat())
         data["version"] = data.get("version", 0) + 1
-        self.db.execute("""INSERT INTO records VALUES(?,?,?,?)
+        self.db.execute(
+            """INSERT INTO records VALUES(?,?,?,?)
             ON CONFLICT(owner,kind,id) DO UPDATE SET body=excluded.body""",
-            (self.owner, kind, data["id"], json.dumps(data, ensure_ascii=False)))
+            (self.owner, kind, data["id"], json.dumps(data, ensure_ascii=False)),
+        )
         return data
 
     def remove(self, kind, id):
-        self.db.execute("DELETE FROM records WHERE owner=? AND kind=? AND id=?", (self.owner, kind, id))
+        self.db.execute(
+            "DELETE FROM records WHERE owner=? AND kind=? AND id=?",
+            (self.owner, kind, id),
+        )
 
     def settings(self):
         rows = self.all("settings")
         if rows:
             return rows[0]
-        persona = self.put("personas", {"name":"小禾","style":"温和","profile":"","address":"你","active":True})
-        return self.put("settings", {"id":"current","persona_id":persona["id"],"enabled":True,
-            "teaching":False,"grant":uid(),"tzid":"Asia/Shanghai","quiet_start":22,"quiet_end":8,
-            "pause_until":None,"daily_cap":1,"weekly_cap":3,"total_cap":5,"cooldown_hours":12,
-            "consents":{},"strategy":"normal","paused_chat":False})
+        persona = self.put(
+            "personas",
+            {
+                "name": "小禾",
+                "style": "温和",
+                "profile": "",
+                "address": "你",
+                "active": True,
+            },
+        )
+        return self.put(
+            "settings",
+            {
+                "id": "current",
+                "persona_id": persona["id"],
+                "enabled": True,
+                "teaching": False,
+                "grant": uid(),
+                "tzid": "Asia/Shanghai",
+                "quiet_start": 22,
+                "quiet_end": 8,
+                "pause_until": None,
+                "daily_cap": 1,
+                "weekly_cap": 3,
+                "total_cap": 5,
+                "cooldown_hours": 12,
+                "consents": {},
+                "strategy": "normal",
+                "paused_chat": False,
+            },
+        )
 
     def command(self, key, route, payload, run):
-        if not key or len(key)>160:
-            fail("IDEMPOTENCY_KEY_REQUIRED",400)
-        digest = hashlib.sha256(json.dumps([route,payload],sort_keys=True).encode()).hexdigest()
-        row = self.db.execute("SELECT digest,response FROM receipts WHERE owner=? AND key=?",
-                              (self.owner,key)).fetchone()
+        if not key or len(key) > 160:
+            fail("IDEMPOTENCY_KEY_REQUIRED", 400)
+        digest = hashlib.sha256(
+            json.dumps([route, payload], sort_keys=True).encode()
+        ).hexdigest()
+        row = self.db.execute(
+            "SELECT digest,response FROM receipts WHERE owner=? AND key=?",
+            (self.owner, key),
+        ).fetchone()
         if row:
-            if row[0]!=digest:
-                fail("IDEMPOTENCY_CONFLICT",409)
+            if row[0] != digest:
+                fail("IDEMPOTENCY_CONFLICT", 409)
             saved = json.loads(row[1])
-            if route=="POST export":
+            if route == "POST export":
                 return run()
-            if route.startswith(("POST memories","PATCH memories")):
-                return self.get("memories",saved["id"])
+            if route.startswith(("POST memories", "PATCH memories")):
+                return self.get("memories", saved["id"])
             return saved
         result = run()
-        receipt = {} if route=="POST export" else result
-        if route.startswith(("POST memories","PATCH memories")):
-            receipt={"id":result["id"]}
-        self.db.execute("INSERT INTO receipts VALUES(?,?,?,?)",(self.owner,key,digest,json.dumps(receipt)))
+        receipt = {} if route == "POST export" else result
+        if route.startswith(("POST memories", "PATCH memories")):
+            receipt = {"id": result["id"]}
+        self.db.execute(
+            "INSERT INTO receipts VALUES(?,?,?,?)",
+            (self.owner, key, digest, json.dumps(receipt)),
+        )
         return result
 
 
 def version(row, payload):
     if payload.get("expected_version") != row["version"]:
-        fail("STALE_VERSION",409)
+        fail("STALE_VERSION", 409)
 
 
 def database():
-    return os.environ.get("COMPANION_DB",".local/companion.db")
+    return os.environ.get("COMPANION_DB", ".local/companion.db")

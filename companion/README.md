@@ -17,6 +17,8 @@ python -m companion --demo
 python -m unittest discover -s companion/tests -v
 ```
 
+在装有 Edge 的测试机上，可安装 `playwright` 后运行 `python -m companion.tests.browser_smoke`。脚本启动临时实例，使用移动屏宽检查对话、证据详情、意图确认、站内投递及重载恢复。教学端测试包存在时，回归套件还会通过两套 ASGI 应用验证授权、刷新令牌和撤权。
+
 ## 运行配置
 
 默认命令 `python -m companion` 只监听回环地址，启动每 10 秒扫描一次的调度线程。独立 ASGI 部署时使用 `uvicorn companion.api:app`，另起 `python -m companion.worker`。单机 SQLite 串行提交投递和撤权，适合个人实例。确保数据库、访问密钥和备份仅服务账户可读，部署前设置独立备份保留周期。
@@ -28,6 +30,7 @@ python -m unittest discover -s companion/tests -v
 | COMPANION_MODE | production 使用真实适配器，拒绝 --demo；demo 仅用于演示。 |
 | TEACHING_ORIGIN、TEACHING_TOKENS、TEACHING_GRANTS | 教学 HTTPS 源站、按账户配置的教学端委托令牌、按账户和目标配置的有效 grant_id。由教学系统签发并校验身份、受众、范围及有效期，运维负责更新令牌。 |
 | TEACHING_CONSUMER_TOKEN | 已登记的教学事件消费者身份。拉取 v1 事件、保存游标后确认；过期游标触发重新同步。 |
+| COMPANION_CALLBACK、COMPANION_CLIENT_SECRET | 使用交互授权时，两端登记相同的 HTTPS 回调（路径 /callback）和客户端密钥。在目标卡输入目标 ID，选择「前往教学端授权」。服务端按账户绑定一次性 state，交换并刷新令牌。此方式可省略 TEACHING_TOKENS 和 TEACHING_GRANTS，搭子账户 ID 应与教学 sub 一致。 |
 | COMPANION_MODEL_URL、COMPANION_MODEL_KEY、COMPANION_MODEL | 可选的兼容 chat completions 的 HTTPS 端点。配置后将普通用户本轮文字发送给该端点，从审核过的候选话术中选择回复；生成失败退回本地模板。 |
 | SMTP_HOST、SMTP_PORT、SMTP_FROM、SMTP_USER、SMTP_PASSWORD、VERIFIED_EMAILS | 可选 SMTP over TLS（默认 465）。VERIFIED_EMAILS 是由管理员事先核实所有权的账户到邮箱的 JSON 映射。应用默认无通道授权；用户还须单独勾选邮件和原因。 |
 

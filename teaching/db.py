@@ -80,7 +80,9 @@ def tx(write=False):
 
 def init():
     with tx(True) as db:
-        for s in SCHEMA.split(";"):
+        from .integration import SCHEMA as delegation_schema
+        from .execution import SCHEMA as execution_schema
+        for s in (SCHEMA+delegation_schema+execution_schema).split(";"):
             if s.strip():
                 db.sql(s)
 

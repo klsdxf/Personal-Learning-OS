@@ -1,0 +1,45 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: teaching
+      POSTGRES_USER: teaching
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set a local database password}
+    volumes:
+      - teaching_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U teaching -d teaching"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  api:
+    build: &build
+      context: .
+      dockerfile: teaching/Dockerfile
+    environment: &environment
+      DATABASE_URL: postgresql://teaching:${POSTGRES_PASSWORD}@db/teaching
+      TEACHING_FEATURES: ${TEACHING_FEATURES:-documents,concepts,reviews,strategies,analytics}
+      TEACHING_TOKEN_SECRET: ${TEACHING_TOKEN_SECRET:-}
+      COMPANION_CLIENT_SECRET: ${COMPANION_CLIENT_SECRET:-}
+      COMPANION_EVENT_SECRET: ${COMPANION_EVENT_SECRET:-}
+      COMPANION_CALLBACK: ${COMPANION_CALLBACK:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  worker:
+    build: *build
+    environment: *environment
+    command: ["python","-m","teaching.worker"]
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  teaching_data:
+
