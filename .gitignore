@@ -1,8 +1,7 @@
 __pycache__/
-*.pyc
-.env
+*.py[cod]
 .venv/
-*.sqlite*
-node_modules/
-dist/
+.local/
+.env
+*.db*
 .pytest_cache/
