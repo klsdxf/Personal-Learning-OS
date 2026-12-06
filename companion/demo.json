@@ -1,0 +1,10 @@
+{
+  "goal_id": "g1", "goal_title": "独立编写条件路由",
+  "goal_status": "active", "confirmed_constraints": ["每次约 20 分钟"],
+  "next_task_id": "t2", "next_task_title": "处理两个分支", "estimated_minutes": 15,
+  "mastery_summary": [{"concept_id":"c1","level":"L2","status":"demonstrated","evidence_id":"e1"}],
+  "due_reviews": [],
+  "recent_progress_evidence": [{"evidence_id":"e1","task_id":"t1","result":"passed","assistance":"independent","level":"L2","label":"解释节点状态"}],
+  "last_learning_at":"2026-12-05T11:00:00Z", "updated_at":"2026-12-05T11:01:00Z",
+  "summary_version":12, "plan_version":3, "activity":"idle"
+}
