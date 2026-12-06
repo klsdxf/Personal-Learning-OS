@@ -1,0 +1,112 @@
+"""Opt-in browser acceptance on a disposable database and a built web bundle."""
+
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from urllib.request import urlopen
+
+
+@unittest.skipUnless(
+    os.getenv("TEACHING_BROWSER_TEST") == "1", "enable after building web"
+)
+class BrowserAcceptance(unittest.TestCase):
+    def test_account_plan_submission_and_second_device(self):
+        from playwright.sync_api import sync_playwright, expect
+
+        with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+            sock.close()
+            origin = f"http://127.0.0.1:{port}"
+            env = {**os.environ, "LEARNING_DB": str(Path(tmp) / "browser.db")}
+            env.pop("DATABASE_URL", None)
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "uvicorn",
+                    "teaching.api:app",
+                    "--port",
+                    str(port),
+                ],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                for _ in range(50):
+                    try:
+                        with urlopen(origin + "/health", timeout=1):
+                            break
+                    except OSError:
+                        time.sleep(0.2)
+                with sync_playwright() as pw:
+                    browser = pw.chromium.launch(
+                        channel=os.getenv("TEACHING_BROWSER_CHANNEL") or None,
+                        headless=True,
+                    )
+                    page = browser.new_page()
+
+                    def auth(register):
+                        page.goto(origin)
+                        page.get_by_label("账户", exact=True).fill("browser-learner")
+                        page.get_by_label("密码").fill("browser-secret")
+                        page.get_by_label("账户操作").select_option(
+                            "register" if register else "login"
+                        )
+                        page.get_by_role("button", name="继续", exact=True).click()
+
+                    auth(True)
+                    page.get_by_label("希望用条件路由解决什么问题？").fill(
+                        "独立完成温度报警路由"
+                    )
+                    page.get_by_role("button", name="创建目标").click()
+                    for step in (
+                        "生成画像草案",
+                        "确认画像",
+                        "生成学习路线",
+                        "确认路线",
+                        "开始任务",
+                        "开始验收",
+                    ):
+                        page.get_by_role("button", name=step, exact=True).first.click()
+                    prompt = (
+                        page.locator("article").filter(has_text="报警分支").inner_text()
+                    )
+                    threshold = int(re.search(r"低于 (\d+)", prompt)[1])
+                    values = [
+                        int(i) for i in re.search(r"\[([^\]]+)\]", prompt)[1].split(",")
+                    ]
+                    page.get_by_label("三个分支标签").fill(
+                        " ".join("低" if x < threshold else "高" for x in values)
+                    )
+                    page.get_by_role("button", name="提交答案").click()
+                    expect(
+                        page.get_by_role("heading", name="通过 · 100 分")
+                    ).to_be_visible()
+                    page.close()
+                    page = browser.new_page(viewport={"width": 390, "height": 844})
+                    auth(False)
+                    page.get_by_role(
+                        "button", name=re.compile("独立完成温度报警路由")
+                    ).click()
+                    expect(
+                        page.get_by_role("heading", name="通过 · 100 分")
+                    ).to_be_visible()
+                    self.assertTrue(
+                        page.evaluate(
+                            "document.documentElement.scrollWidth <= innerWidth"
+                        )
+                    )
+                    page.get_by_role("button", name="结束本轮").click()
+                    expect(page.get_by_role("heading", name="当前路线")).to_be_visible()
+                    browser.close()
+            finally:
+                proc.terminate()
+                proc.wait(timeout=10)

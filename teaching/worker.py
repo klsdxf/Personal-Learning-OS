@@ -18,48 +18,104 @@ class Work(TypedDict):
 
 
 def project(state):
-    if state["kind"]=="review":
-        review(state["goal"],state["payload"]["run_id"])
-    elif state["kind"]=="index":
-        index_document(state["goal"],state["payload"])
+    if state["kind"] == "review":
+        review(state["goal"], state["payload"]["run_id"])
+    elif state["kind"] == "appeal":
+        from .course import grade
+        from .learning import find
+
+        a = find(state["goal"]["attempts"], state["payload"]["attempt_id"])
+        appeal = find(a["appeals"], state["payload"]["appeal_id"])
+        checked = grade(a, a["answer"], a["external_help"])
+        appeal.update(
+            status="reviewed",
+            reviewed_at=now(),
+            revision=checked,
+            decision="confirmed"
+            if checked["criteria"] == a["result"]["criteria"]
+            else "requires_manual_review",
+        )
+    elif state["kind"] == "index":
+        index_document(state["goal"], state["payload"])
     else:
         raise ValueError("Unknown job")
     return {}
 
 
-graph=StateGraph(Work)
-graph.add_node("project",project)
-graph.add_edge(START,"project")
-graph.add_edge("project",END)
-workflow=graph.compile()
+graph = StateGraph(Work)
+graph.add_node("project", project)
+graph.add_edge(START, "project")
+graph.add_edge("project", END)
+workflow = graph.compile()
 
 
 def tick():
     with tx(True) as db:
         # All writers acquire the account lock before reading or replacing a goal.
-        row=db.sql("SELECT id,owner,goal_id,kind,payload FROM job WHERE status='pending' ORDER BY created,id LIMIT 1").fetchone()
+        row = db.sql(
+            "SELECT id,owner,goal_id,kind,payload FROM job WHERE status='pending' ORDER BY created,id LIMIT 1"
+        ).fetchone()
         if not row:
             return False
-        id,owner,gid,kind,raw=row
+        id, owner, gid, kind, raw = row
         if db.pg:
-            db.sql("SELECT id FROM account WHERE id=? FOR UPDATE",owner)
-        if db.sql("UPDATE job SET status='running' WHERE id=? AND status='pending'",id).rowcount!=1:
+            db.sql("SELECT id FROM account WHERE id=? FOR UPDATE", owner)
+        if (
+            db.sql(
+                "UPDATE job SET status='running' WHERE id=? AND status='pending'", id
+            ).rowcount
+            != 1
+        ):
             return True
-        g=db.goal(owner,gid)
-        start_at=len(g["history"])
+        if kind == "purge_goal":
+            db.sql(
+                "DELETE FROM goal WHERE owner=? AND id=?", owner, json.loads(raw)["id"]
+            )
+            db.sql("UPDATE job SET status='completed',payload='{}' WHERE id=?", id)
+            return True
+        if kind == "export":
+            goals = db.all_goals(owner)
+            data = {"goals": goals}
+            if json.loads(raw)["format"] == "markdown":
+                data = {
+                    "content": "\n\n".join(
+                        "# "
+                        + g["objective"]
+                        + "\n\n"
+                        + json.dumps(g, ensure_ascii=False, indent=2)
+                        for g in goals
+                    )
+                }
+            db.sql(
+                "UPDATE job SET status='completed',payload=? WHERE id=?",
+                json.dumps({"expires": time.time() + 600, "data": data}),
+                id,
+            )
+            return True
+        g = db.goal(owner, gid)
+        start_at = len(g["history"])
         try:
-            workflow.invoke({"db":db,"goal":g,"kind":kind,"payload":json.loads(raw)})
+            workflow.invoke(
+                {"db": db, "goal": g, "kind": kind, "payload": json.loads(raw)}
+            )
         except Exception:
-            logging.exception("Projection failed for job %s",id)
-            db.sql("UPDATE job SET status='failed_retryable' WHERE id=?",id)
+            logging.exception("Projection failed for job %s", id)
+            db.sql("UPDATE job SET status='failed_retryable' WHERE id=?", id)
             return True
-        g["version"]+=1
+        g["version"] += 1
         from .integration import distribute
-        distribute(db,g,start_at)
+
+        distribute(db, g, start_at)
         for m in g["memories"]:
-            db.sql("INSERT INTO resource VALUES(?,?,?,?) ON CONFLICT DO NOTHING",m["id"],"memories",owner,gid)
+            db.sql(
+                "INSERT INTO resource VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+                m["id"],
+                "memories",
+                owner,
+                gid,
+            )
         db.save(g)
-        db.sql("UPDATE job SET status='completed',payload='{}' WHERE id=?",id)
+        db.sql("UPDATE job SET status='completed',payload='{}' WHERE id=?", id)
     return True
 
 
@@ -67,33 +123,43 @@ def due():
     if "reviews" not in enabled():
         return
     with tx() as db:
-        keys=db.sql("SELECT owner,id FROM goal").fetchall()
-    for owner,id in keys:
+        keys = db.sql(
+            "SELECT owner,id FROM goal WHERE id NOT IN (SELECT id FROM deleted_scope)"
+        ).fetchall()
+    for owner, id in keys:
         with tx(True) as db:
             if db.pg:
-                db.sql("SELECT id FROM account WHERE id=? FOR UPDATE",owner)
-            if not db.sql("SELECT 1 FROM goal WHERE id=? AND owner=?",id,owner).fetchone():
+                db.sql("SELECT id FROM account WHERE id=? FOR UPDATE", owner)
+            if not db.sql(
+                "SELECT 1 FROM goal WHERE id=? AND owner=? AND id NOT IN (SELECT id FROM deleted_scope)",
+                id,
+                owner,
+            ).fetchone():
                 continue
-            g=db.goal(owner,id)
-            if g["status"]!="active":
+            g = db.goal(owner, id)
+            if g["status"] != "active":
                 continue
             for s in g["schedules"]:
-                if not s["paused"] and s["due_at"]<=now() and s.get("notified")!=s["revision"]:
-                    s["notified"]=s["revision"]
-                    g["version"]+=1
-                    event(g,"review.due",s["id"])
+                if (
+                    not s["paused"]
+                    and s["due_at"] <= now()
+                    and s.get("notified") != s["revision"]
+                ):
+                    s["notified"] = s["revision"]
+                    g["version"] += 1
+                    event(g, "review.due", s["id"])
                     from .integration import distribute
-                    distribute(db,g,len(g["history"])-1)
+
+                    distribute(db, g, len(g["history"]) - 1)
                     db.save(g)
 
 
-if __name__=="__main__":
+if __name__ == "__main__":
     init()
-    scan=0
+    scan = 0
     while True:
-        if time.monotonic()>=scan:
+        if time.monotonic() >= scan:
             due()
-            scan=time.monotonic()+60
+            scan = time.monotonic() + 60
         if not tick():
-            time.sleep(.5)
-
+            time.sleep(0.5)

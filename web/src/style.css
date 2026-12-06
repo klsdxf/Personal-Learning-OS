@@ -1,1 +1,178 @@
-:root{font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:#163a36;background:#f4f3ed}*{box-sizing:border-box}body{margin:0}header{padding:1rem 5vw;display:flex;align-items:center;gap:1rem;background:#113f3c;color:white}header b{font-size:1.35rem}header span,small{font-size:.82rem;letter-spacing:.04em}header button{margin-left:auto}main{max-width:1180px;margin:auto;padding:2rem 4vw}.layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:3rem}nav{border-right:1px solid #ced7ce;padding-right:1rem}nav button{display:block;text-align:left;width:100%;overflow-wrap:anywhere}nav small{display:block;color:inherit}.entry{max-width:28rem;margin:6vh auto}h1{font-size:clamp(1.8rem,4vw,3rem);font-family:Georgia,serif;line-height:1.2;overflow-wrap:anywhere}h2{font-size:1.25rem;margin-top:1.6rem}article,blockquote{background:#fffef9;padding:1rem 1.4rem;margin:1rem 0;border:1px solid #dce3d9;border-radius:10px;overflow-wrap:anywhere}article h3{margin:.25rem 0}button,select,input,textarea{font:inherit;border:1px solid #aebfb4;border-radius:6px;padding:.5rem .8rem}button{cursor:pointer;background:#fffefa;color:#16423d;margin:.2rem .35rem .2rem 0}button:hover,.selected,form button{background:#15544a;color:white}button:disabled{opacity:.6}input,textarea,select{background:white;color:#172d28;max-width:100%}form,label{display:grid;gap:.5rem}form{gap:.8rem;max-width:38rem;margin:1rem 0}form button{justify-self:start}textarea{min-height:6rem}aside{background:#ffe4d5;padding:1rem}.tabs{border-bottom:1px solid #ccd4c9;padding-bottom:.5rem}table{width:100%;text-align:left;border-collapse:collapse}th,td{border-bottom:1px solid #dae1d8;padding:.5rem}details{margin-top:1rem}@media(max-width:720px){.layout{display:block}nav{border:0;border-bottom:1px solid #cddacb;margin-bottom:1.5rem;padding-bottom:.75rem}nav button{width:auto;display:inline-block}nav small{display:none}main{padding:1rem}header{padding:1rem}header span{display:none}}
+:root {
+  font:
+    16px/1.6 system-ui,
+    "Microsoft YaHei",
+    sans-serif;
+  color: #163a36;
+  background: #f4f3ed;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+header {
+  padding: 1rem 5vw;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  background: #113f3c;
+  color: white;
+}
+header b {
+  font-size: 1.35rem;
+}
+header span,
+small {
+  font-size: 0.82rem;
+  letter-spacing: 0.04em;
+}
+header button {
+  margin-left: auto;
+}
+main {
+  max-width: 1180px;
+  margin: auto;
+  padding: 2rem 4vw;
+}
+.layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 3rem;
+}
+nav {
+  border-right: 1px solid #ced7ce;
+  padding-right: 1rem;
+}
+nav button {
+  display: block;
+  text-align: left;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+nav small {
+  display: block;
+  color: inherit;
+}
+.entry {
+  max-width: 28rem;
+  margin: 6vh auto;
+}
+h1 {
+  font-size: clamp(1.8rem, 4vw, 3rem);
+  font-family: Georgia, serif;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+h2 {
+  font-size: 1.25rem;
+  margin-top: 1.6rem;
+}
+article,
+blockquote {
+  background: #fffef9;
+  padding: 1rem 1.4rem;
+  margin: 1rem 0;
+  border: 1px solid #dce3d9;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+article h3 {
+  margin: 0.25rem 0;
+}
+button,
+select,
+input,
+textarea {
+  font: inherit;
+  border: 1px solid #aebfb4;
+  border-radius: 6px;
+  padding: 0.5rem 0.8rem;
+}
+button {
+  cursor: pointer;
+  background: #fffefa;
+  color: #16423d;
+  margin: 0.2rem 0.35rem 0.2rem 0;
+}
+button:hover,
+.selected,
+form button {
+  background: #15544a;
+  color: white;
+}
+button:disabled {
+  opacity: 0.6;
+}
+input,
+textarea,
+select {
+  background: white;
+  color: #172d28;
+  max-width: 100%;
+}
+form,
+label {
+  display: grid;
+  gap: 0.5rem;
+}
+form {
+  gap: 0.8rem;
+  max-width: 38rem;
+  margin: 1rem 0;
+}
+form button {
+  justify-self: start;
+}
+textarea {
+  min-height: 6rem;
+}
+aside {
+  background: #ffe4d5;
+  padding: 1rem;
+}
+.tabs {
+  border-bottom: 1px solid #ccd4c9;
+  padding-bottom: 0.5rem;
+}
+table {
+  width: 100%;
+  text-align: left;
+  border-collapse: collapse;
+}
+th,
+td {
+  border-bottom: 1px solid #dae1d8;
+  padding: 0.5rem;
+}
+details {
+  margin-top: 1rem;
+}
+@media (max-width: 720px) {
+  .layout {
+    display: block;
+  }
+  nav {
+    border: 0;
+    border-bottom: 1px solid #cddacb;
+    margin-bottom: 1.5rem;
+    padding-bottom: 0.75rem;
+  }
+  nav button {
+    width: auto;
+    display: inline-block;
+  }
+  nav small {
+    display: none;
+  }
+  main {
+    padding: 1rem;
+  }
+  header {
+    padding: 1rem;
+  }
+  header span {
+    display: none;
+  }
+}
