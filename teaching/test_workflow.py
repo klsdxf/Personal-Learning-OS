@@ -397,6 +397,30 @@ class Workflow(unittest.TestCase):
                 self.assertIn(result["status"], allowed, result)
                 self.assertEqual(result["result"]["test_revision"], "routing-1")
 
+    def test_four_levels_keep_evidence_and_reviews_separate(self):
+        for level in ("L1", "L2", "L3", "L4"):
+            draft = self.write(self.path("profiles"), {"target_level": level})
+            self.write("profiles/" + draft["id"] + "/decision", {"decision": "accept"})
+            plan = self.write(self.path("plans"))
+            self.write("plans/" + plan["id"] + "/decision", {"decision": "accept"})
+            run = self.write("tasks/" + plan["tasks"][0]["id"] + "/runs")
+            run = self.action(run, "assess")
+            attempt = self.state()["attempts"][-1]
+            q = attempt["question"]
+            self.assertEqual(q["rubric"]["level"], level)
+            answer = ("；" if level == "L2" else " ").join(course.expected_answers(q))
+            run = self.action(run, "submit", {"answer": answer})
+            result = self.state()["attempts"][-1]["result"]
+            self.assertTrue(result["demonstrated"])
+            self.assertEqual(result["level"], level)
+            self.action(run, "end")
+            worker.tick()
+        self.assertEqual(
+            {s["level"] for s in self.state()["schedules"]}, {"L1", "L2", "L3", "L4"}
+        )
+        stats = self.client.get("/api/v1/" + self.path("analytics")).json()
+        self.assertEqual(len(stats["groups"]), 4)
+
     def test_rubric_counterexamples(self):
         task = {"key": "branch-1"}
         for _ in range(30):

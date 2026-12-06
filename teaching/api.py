@@ -22,6 +22,7 @@ from .learning import (
     active,
     adjust,
     decision,
+    demonstrated_skills,
     event,
     find,
     new_goal,
@@ -412,16 +413,12 @@ def mutate(db, g, domain, id, act, p, method):
             }.get(g["status"], []):
                 fail("INVALID_TRANSITION")
             if status in ("completed", "archived"):
-                demonstrated = {
-                    task_for(g, a["task_id"])["key"]
-                    for a in g["attempts"]
-                    if a.get("result", {}).get("demonstrated")
-                }
+                demonstrated = demonstrated_skills(g)
                 g["unmet"] = (
                     [
                         t["title"]
                         for t in active(g)["tasks"]
-                        if t["key"] not in demonstrated
+                        if (t["key"], t["rubric"]["level"]) not in demonstrated
                     ]
                     if g.get("active_plan_id")
                     else []

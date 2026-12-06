@@ -3,7 +3,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from .db import fail, uid
-from .learning import active, find, string, task_for
+from .learning import active, demonstrated_skills, find, string, task_for
 
 FEATURES = {"documents", "concepts", "reviews", "strategies", "analytics", "executions"}
 STRATEGIES = {
@@ -121,14 +121,17 @@ def schedule(g, a):
         return
     task = task_for(g, a["task_id"])
     key = task["key"]
-    s = next((s for s in g["schedules"] if s["key"] == key), None)
+    level = a["result"]["level"]
+    s = next(
+        (s for s in g["schedules"] if s["key"] == key and s["level"] == level), None
+    )
     if s is None:
         if a["result"]["demonstrated"]:
             g["schedules"].append(
                 {
                     "id": uid(),
                     "key": key,
-                    "level": "L3",
+                    "level": level,
                     "task_id": task["id"],
                     "step": 0,
                     "due_at": (
@@ -191,20 +194,19 @@ def analytics(g):
             r["assistance"] == "independent" and r["status"] != "insufficient_evidence"
         )
         group["insufficient"] += int(r["status"] == "insufficient_evidence")
+    planned = (
+        {(t["key"], t["rubric"]["level"]) for t in active(g)["tasks"]}
+        if g.get("active_plan_id")
+        else set()
+    )
     return {
         "metric_version": "1",
         "groups": groups,
         "sample": len(rows),
         "retests": len(rows) - len({a["task_id"] for a in rows}),
         "coverage": {
-            "demonstrated": len(
-                {
-                    task_for(g, a["task_id"])["key"]
-                    for a in rows
-                    if a["result"]["demonstrated"]
-                }
-            ),
-            "planned": len(active(g)["tasks"]) if g.get("active_plan_id") else 0,
+            "demonstrated": len(demonstrated_skills(g) & planned),
+            "planned": len(planned),
         },
         "estimated_minutes": sum(t["minutes"] for t in active(g)["tasks"])
         if g.get("active_plan_id")

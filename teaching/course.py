@@ -17,7 +17,29 @@ RUBRIC = {
 }
 
 
-def plan(g, assumptions):
+LEVELS = {
+    "L1": "辨认数值与边界的关系",
+    "L2": "解释条件与分支的因果关系",
+    "L3": "独立给出三个输入的正确分支",
+    "L4": "在新场景中建立条件路由",
+}
+
+
+def plan(g, assumptions, level="L3"):
+    if level not in LEVELS:
+        fail("INVALID_LEVEL")
+    rubric = {**RUBRIC, "level": level}
+    if level != "L3":
+        rubric.update(
+            revision=f"branch-{level.lower()}-1",
+            allowed_evidence=[
+                {
+                    "L1": "relation_symbols",
+                    "L2": "rule_explanations",
+                    "L4": "transfer_decisions",
+                }[level]
+            ],
+        )
     tasks = []
     for i, concept in enumerate(CONCEPTS):
         tasks.append(
@@ -29,15 +51,15 @@ def plan(g, assumptions):
                 "title": concept + "的条件路由",
                 "depends_on": [tasks[0]["id"]] if i else [],
                 "minutes": 15 + 5 * i,
-                "definition": "独立给出三个输入的正确分支",
-                "rubric": RUBRIC,
+                "definition": LEVELS[level],
+                "rubric": rubric,
                 "goal_id": g["id"],
                 "status": "pending",
             }
         )
     return {
         "id": uid(),
-        "stage": "独立应用",
+        "stage": LEVELS[level],
         "tasks": tasks,
         "status": "pending_confirmation",
         "assumptions": assumptions,
@@ -80,15 +102,53 @@ def problem(task, practice=False, used=()):
     rule = f"低于 {n} 记为低，" + (
         f"{n} 至 {n + 5}（含端点）记为中，更高记为高。" if two else "其余记为高。"
     )
+    rubric = task.get("rubric", RUBRIC)
+    level = rubric["level"]
+    instruction = "按顺序输入三个分支标签，用空格分隔。"
+    prompt = (
+        f"为传感器读数选择报警分支。{rule} 按顺序给出 {inputs} 的标签，以空格分隔。"
+    )
+    reserved = 0
+    if level == "L1":
+        instruction = "依次输入小于、等于或大于三个关系词。"
+        prompt = f"仪表以 {n} 为基准。读数 {inputs} 分别位于基准哪一侧？{instruction}"
+    elif level == "L2":
+        instruction = (
+            "每项写成“读数小于/等于/大于阈值，所以走低/中/高”，三项以分号隔开。"
+        )
+        prompt = f"{rule} 解释输入 {inputs} 分别为何走相应分支。{instruction} 将读数和阈值替换成实际数字。"
+    elif level == "L4":
+        reserved = 2 + int(id[-2:], 16) % 9
+        inputs = [x + reserved for x in inputs]
+        scenario = "库存调度" if practice else "班车调度"
+        resource = "库存件数" if practice else "剩余座位"
+        prompt = f"{scenario}按可分配量决策。三次记录的{resource}分别是 {inputs}，每次均需预留 {reserved}。针对扣除预留后的数量，{rule}{instruction}"
     return {
         "id": id,
+        "reserved": reserved,
+        "instruction": instruction,
         "family": task["key"],
         "threshold": n,
         "two": two,
         "inputs": inputs,
-        "prompt": f"为传感器读数选择报警分支。{rule} 按顺序给出 {inputs} 的标签，以空格分隔。",
-        "rubric": RUBRIC,
+        "prompt": prompt,
+        "rubric": rubric,
     }
+
+
+def expected_answers(q):
+    n = q["threshold"]
+    values = [x - q.get("reserved", 0) for x in q["inputs"]]
+    outcomes = labels(n, q["two"], values)
+    relations = ["小于" if x < n else "等于" if x == n else "大于" for x in values]
+    if q["rubric"]["level"] == "L1":
+        return relations
+    if q["rubric"]["level"] == "L2":
+        return [
+            f"{x}{rel}{n}，所以走{out}"
+            for x, rel, out in zip(values, relations, outcomes)
+        ]
+    return outcomes
 
 
 def lesson(task, factory=problem):
@@ -103,11 +163,11 @@ def lesson(task, factory=problem):
             and q.get("family") == task["key"]
             and len(set(q.get("inputs", []))) == 3
             and q.get("prompt")
-            and q.get("rubric") == RUBRIC
+            and q.get("rubric") == task.get("rubric", RUBRIC)
         ):
             return {
                 **q,
-                "example": labels(q["threshold"], q["two"], q["inputs"]),
+                "example": expected_answers(q),
                 "quality": {
                     "version": "rules-1",
                     "checked": ["概念匹配", "三项样例", "评分规则"],
@@ -117,17 +177,38 @@ def lesson(task, factory=problem):
     fail("CASE_REVIEW_FAILED")
 
 
+def normalize(text):
+    for source, target in (
+        ("因此", "所以"),
+        ("所以", ""),
+        ("走", ""),
+        ("因为", ""),
+        ("，", ""),
+        (",", ""),
+        (" ", ""),
+        ("。", ""),
+        ("<", "小于"),
+        ("=", "等于"),
+        (">", "大于"),
+    ):
+        text = text.replace(source, target)
+    return text
+
+
 def grade(a, answer, external):
     q = a["question"]
     values = answer.replace("，", " ").replace(",", " ").split()
-    expected = labels(q["threshold"], q["two"], q["inputs"])
+    expected = expected_answers(q)
+    if q["rubric"]["level"] == "L2":
+        values = [v.strip() for v in answer.replace(";", "；").split("；") if v.strip()]
     evidence = []
     for i, x in enumerate(q["inputs"]):
+        effective = x - q.get("reserved", 0)
         key = (
             "below"
-            if x < q["threshold"]
+            if effective < q["threshold"]
             else "equal"
-            if x == q["threshold"]
+            if effective == q["threshold"]
             else "above"
         )
         evidence.append(
@@ -135,13 +216,23 @@ def grade(a, answer, external):
                 "criterion_id": key,
                 "input": x,
                 "submitted": values[i] if i < len(values) else None,
-                "score": 100 if i < len(values) and values[i] == expected[i] else 0,
+                "score": 100
+                if i < len(values) and normalize(values[i]) == normalize(expected[i])
+                else 0,
                 "evidence_ref": a["id"],
                 "missing": i >= len(values),
                 "uncertainty": 0 if i < len(values) else 1,
             }
         )
-    return evaluate(a, evidence, len(values) == len(q["inputs"]), external)
+    complete = len(values) == len(q["inputs"])
+    if q["rubric"]["level"] == "L2":
+        import re
+
+        complete = complete and all(
+            re.fullmatch(r"[0-9]+(?:小于|等于|大于)[0-9]+[低中高]", normalize(v))
+            for v in values
+        )
+    return evaluate(a, evidence, complete, external)
 
 
 def evaluate(a, evidence, complete, external):

@@ -375,6 +375,7 @@ function App() {
                                     初步达标标准（可留空）
                                     <input name="standard" />
                                   </label>
+                                  <label>验收层级<select name="target_level" defaultValue="L3"><option value="L1">L1 辨认</option><option value="L2">L2 自述原理</option><option value="L3">L3 独立应用</option><option value="L4">L4 陌生场景迁移</option></select></label>
                                 </>,
                                 "生成画像草案",
                               )}
@@ -566,7 +567,7 @@ function App() {
                                   (d) => action("submit", d),
                                   <>
                                     <label>
-                                      三个分支标签
+                                      {attempt.question.rubric.level==="L3"?"三个分支标签":attempt.question.instruction}
                                       <input name="answer" required />
                                     </label>
                                     <label>
@@ -855,7 +856,7 @@ function App() {
                           <h2>复习排程</h2>
                           {g.schedules.map((s: Row) => (
                             <article key={s.id}>
-                              {s.key} ·{" "}
+                              {s.key} · {s.level} ·{" "}
                               {new Date(s.due_at).toLocaleDateString()}{" "}
                               {form(
                                 (d) =>

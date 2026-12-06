@@ -1,6 +1,14 @@
 from copy import deepcopy
 
-from .course import grade, labels, lesson, plan, problem, validate_plan
+from .course import (
+    LEVELS,
+    expected_answers,
+    grade,
+    lesson,
+    plan,
+    problem,
+    validate_plan,
+)
 from .db import fail, now, uid
 
 
@@ -42,6 +50,14 @@ def active(g):
     return find(g["plans"], g.get("active_plan_id"))
 
 
+def demonstrated_skills(g):
+    return {
+        (task_for(g, a["task_id"])["key"], a["result"]["level"])
+        for a in g["attempts"]
+        if a.get("result", {}).get("demonstrated")
+    }
+
+
 def task_for(g, id):
     for p in g["plans"]:
         for t in p["tasks"]:
@@ -71,7 +87,10 @@ def profile(g, p):
         }
         for k in ("level", "standard")
     }
-    row = {"id": uid(), "fields": fields, "status": "draft"}
+    target = p.get("target_level", "L3")
+    if not isinstance(target, str) or target not in LEVELS:
+        fail("INVALID_LEVEL")
+    row = {"id": uid(), "fields": fields, "target_level": target, "status": "draft"}
     g["profiles"].append(row)
     return row
 
@@ -92,7 +111,9 @@ def propose(g):
         if g["diagnostics"] and g["diagnostics"][-1]["passed"]
         else ["单阈值判断尚待验证"]
     )
-    row = plan(g, assumptions)
+    row = plan(
+        g, assumptions, find(g["profiles"], g["profile_id"]).get("target_level", "L3")
+    )
     validate_plan(row)
     for prior in g["plans"]:
         if prior["status"] == "pending_confirmation":
@@ -193,14 +214,22 @@ def start(g, task_id, p):
     records = [
         a
         for a in g["attempts"]
-        if "result" in a and task_for(g, a["task_id"])["key"] == t["key"]
+        if "result" in a
+        and task_for(g, a["task_id"])["key"] == t["key"]
+        and a["result"]["level"] == t["rubric"]["level"]
     ]
     context = {
         "profile_id": g.get("profile_id"),
         "plan_id": g["active_plan_id"],
         "rubric_revision": t["rubric"]["revision"],
         "evidence_ids": [a["id"] for a in records[-4:]],
-        "memory_ids": [m["id"] for m in g["memories"] if m["key"] == t["concept"]],
+        "memory_ids": [
+            m["id"]
+            for m in g["memories"]
+            if m["key"] == t["concept"]
+            and m.get("level", "L3") == t["rubric"]["level"]
+            and g.get("memory_enabled", True)
+        ],
         "omitted_count": max(0, len(records) - 4),
         "trim_reason": "保留最近四次同概念验收",
         "strategy": g["strategy"],
@@ -265,11 +294,13 @@ def run_action(db, g, r, p):
             a["assistance"] = levels[max(level, levels.index(a["assistance"]))]
         answer = "先定位包含等号的分支，再逐个代入读数。"
         if action == "clarify":
-            answer = "请按题面所列顺序输入三个标签，用空格分隔。"
+            answer = q.get("instruction", "请按题面所列顺序输入三个标签，用空格分隔。")
         if action == "guide":
             answer = f"先比较第一个读数 {q['inputs'][0]} 和阈值 {q['threshold']}，如果严格小于阈值就选低。"
         if action == "reveal":
-            answer = " ".join(labels(q["threshold"], q["two"], q["inputs"]))
+            answer = ("；" if q["rubric"]["level"] == "L2" else " ").join(
+                expected_answers(q)
+            )
         r["messages"].append(
             {
                 "kind": action,
@@ -321,12 +352,20 @@ def run_action(db, g, r, p):
 
 
 def project_memory(g, row):
-    concept = task_for(g, row["task_id"])["concept"]
+    task = task_for(g, row["task_id"])
+    concept, level = task["concept"], task["rubric"]["level"]
     if not g.get("memory_enabled", True) or concept in g["suppressed"]:
         return
-    memory = next((m for m in g["memories"] if m["key"] == concept), None)
+    memory = next(
+        (
+            m
+            for m in g["memories"]
+            if m["key"] == concept and m.get("level", "L3") == level
+        ),
+        None,
+    )
     if not memory:
-        memory = {"id": uid(), "key": concept}
+        memory = {"id": uid(), "key": concept, "level": level}
         g["memories"].append(memory)
     if not memory.get("corrected"):
         memory.update(
