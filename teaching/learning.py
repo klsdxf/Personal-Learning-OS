@@ -3,7 +3,7 @@ from .db import fail, now, uid
 
 
 def new_goal(owner, objective, constraints):
-    return {"id":uid(),"owner":owner,"objective":objective,"constraints":constraints,"version":1,
+    return {"id":uid(),"created_at":now(),"owner":owner,"objective":objective,"constraints":constraints,"version":1,
             "status":"draft","profiles":[],"diagnostics":[],"plans":[],"runs":[],"attempts":[],
             "reviews":[],"memories":[],"suppressed":[],"adjustments":[],"history":[],"concept_edges":[],
             "schedules":[],"documents":[],"strategy":"案例优先","strategy_history":[]}

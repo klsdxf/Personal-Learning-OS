@@ -46,6 +46,7 @@ def tick():
         if db.sql("UPDATE job SET status='running' WHERE id=? AND status='pending'",id).rowcount!=1:
             return True
         g=db.goal(owner,gid)
+        start_at=len(g["history"])
         try:
             workflow.invoke({"db":db,"goal":g,"kind":kind,"payload":json.loads(raw)})
         except Exception:
@@ -53,6 +54,10 @@ def tick():
             db.sql("UPDATE job SET status='failed_retryable' WHERE id=?",id)
             return True
         g["version"]+=1
+        from .integration import distribute
+        distribute(db,g,start_at)
+        for m in g["memories"]:
+            db.sql("INSERT INTO resource VALUES(?,?,?,?) ON CONFLICT DO NOTHING",m["id"],"memories",owner,gid)
         db.save(g)
         db.sql("UPDATE job SET status='completed',payload='{}' WHERE id=?",id)
     return True
@@ -77,6 +82,8 @@ def due():
                     s["notified"]=s["revision"]
                     g["version"]+=1
                     event(g,"review.due",s["id"])
+                    from .integration import distribute
+                    distribute(db,g,len(g["history"])-1)
                     db.save(g)
 
 

@@ -39,7 +39,7 @@ def labels(n, two, inputs):
 def problem(task, practice=False):
     # Identifier determines the thresholds, so the exact question can be audited.
     id = uid()
-    n = 10 if practice else 20 + int(id[:12], 16)
+    n = 5 + int(id[:2],16) % 12 if practice else 20 + int(id[:6], 16)
     two = task["key"] == "branch-1"
     inputs = [n-1, n, n+6]
     if not practice:

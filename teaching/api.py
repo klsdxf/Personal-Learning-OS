@@ -29,6 +29,8 @@ async def lifespan(_):
 
 
 app=FastAPI(title="Personal Learning OS",version="0.1",lifespan=lifespan)
+from . import execution, integration
+app.include_router(integration.routes)
 API="/api/v1"
 
 
@@ -66,13 +68,18 @@ def password(value,salt):
     return hashlib.scrypt(value.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1).hex()
 
 
+@app.post(API+"/auth/logout")
+def logout(req:Request,response:Response):
+    with tx(True) as db:
+        db.sql("DELETE FROM session WHERE token=?",digest(req.cookies.get("learning_session","")))
+    response.delete_cookie("learning_session")
+    return {"logged_out":True}
+
+
 @app.post(API+"/auth/{operation}")
 def auth(operation:str,req:Request,response:Response,body:Credentials|None=None):
     with tx(True) as db:
-        if operation=="logout":
-            db.sql("DELETE FROM session WHERE token=?",digest(req.cookies.get("learning_session","")))
-            response.delete_cookie("learning_session")
-            return {"logged_out":True}
+
         if operation not in ("register","login") or not body:
             fail("INVALID_AUTH")
         login=body.login.strip().casefold()
@@ -150,10 +157,19 @@ def memories(req:Request):
 @app.get(API+"/{domain}/{id}/{view}")
 def read(domain:str,id:str,req:Request,view:str="",q:str="",cursor:int=0,limit:int=50):
     with tx() as db:
-        g=owned(db,identity(db,req),domain,id)
+        owner=identity(db,req)
+        if domain=="executions":
+            feature("executions")
+            row=db.sql("SELECT status,result FROM execution WHERE owner=? AND id=?",owner,id).fetchone()
+            if not row:
+                fail("NOT_FOUND",404)
+            return {"id":id,"status":row[0],"result":json.loads(row[1]) if row[1] else None}
+        g=owned(db,owner,domain,id)
         if domain=="goals":
             if not view:
                 return g
+            if view=="grants":
+                return [r[0] for r in db.sql("SELECT id FROM delegation WHERE owner=? AND goal_id=? AND active=1",owner,id)]
             if view=="analytics":
                 return analytics(g)
             if view=="search":
@@ -175,6 +191,13 @@ def read(domain:str,id:str,req:Request,view:str="",q:str="",cursor:int=0,limit:i
 
 def mutate(db,g,domain,id,act,p,method):
     if domain=="goals":
+        if act=="executions":
+            return execution.enqueue(db,g,p)
+        if act=="authorize":
+            return integration.authorize(db,g,p)
+        if act=="revoke":
+            integration.revoke(db,g,"consent.revoked",string(p,"grant_id"))
+            return {"revoked":True}
         if act=="profiles":
             return profile(g,p)
         if act=="diagnostics":
@@ -189,6 +212,7 @@ def mutate(db,g,domain,id,act,p,method):
             if status not in {"active":["paused","completed","archived"],"paused":["active","archived"],"draft":["archived"],"completed":["archived"]}.get(g["status"],[]):
                 fail("INVALID_TRANSITION")
             g["status"]=status
+            event(g,"goal."+status,g["id"])
             return {"status":status}
     if domain=="profiles" and act=="decision":
         row=find(g["profiles"],id)
@@ -205,7 +229,7 @@ def mutate(db,g,domain,id,act,p,method):
             if g.get("active_plan_id"):
                 active(g)["status"]="superseded"
             row["status"]="active"
-            g.update(active_plan_id=id,status="active")
+            g.update(active_plan_id=id,status="active",plan_version=g.get("plan_version",0)+1)
             event(g,"plan.confirmed",id)
         else:
             row["status"]="rejected"
@@ -328,6 +352,8 @@ def command(path:str,req:Request,response:Response,p:dict=Body(default_factory=d
                 fail("IDEMPOTENCY_CONFLICT",409)
             return json.loads(old[1])
         if path=="account" and req.method=="DELETE":
+            for (raw,) in db.sql("SELECT data FROM goal WHERE owner=?",owner).fetchall():
+                integration.revoke(db,json.loads(raw),"data.deleted")
             db.sql("DELETE FROM account WHERE id=?",owner)
             response.delete_cookie("learning_session")
             return {"deleted":True}
@@ -355,13 +381,16 @@ def command(path:str,req:Request,response:Response,p:dict=Body(default_factory=d
             if version!=p.get("expected_version"):
                 fail("STALE_VERSION",409)
             if domain=="goals" and req.method=="DELETE" and not act:
+                integration.revoke(db,g,"data.deleted")
                 db.sql("DELETE FROM goal WHERE owner=? AND id=?",owner,id)
                 return {"deleted":id}
             if g["status"]=="archived":
                 fail("GOAL_ARCHIVED",409)
             g["version"]+=1
+            start_at=len(g["history"])
             result=mutate(db,g,domain,id,act,p,req.method)
             event(g,act or req.method,id)
+            integration.distribute(db,g,start_at)
             db.save(g)
             refs(db,g)
         db.sql("INSERT INTO receipt VALUES(?,?,?,?,?,?)",owner,op,key,fingerprint,json.dumps(result),g["id"])
@@ -369,5 +398,11 @@ def command(path:str,req:Request,response:Response,p:dict=Body(default_factory=d
 
 
 if Path("web/dist").exists():
+    from fastapi.responses import FileResponse
+
+    @app.get("/settings/integrations/companion")
+    def grant_page():
+        return FileResponse("web/dist/index.html")
+
     app.mount("/",StaticFiles(directory="web/dist",html=True),name="web")
 
