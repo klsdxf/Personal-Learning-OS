@@ -26,8 +26,11 @@ def fail(code, status=422):
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS deleted_scope(id TEXT PRIMARY KEY, kind TEXT NOT NULL, deleted_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS account(id TEXT PRIMARY KEY, login TEXT UNIQUE, password TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS global_profile(id TEXT PRIMARY KEY,owner TEXT REFERENCES account ON DELETE CASCADE, fields TEXT NOT NULL, created TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS global_profile_latest ON global_profile(owner,created);
 CREATE TABLE IF NOT EXISTS session(token TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES account ON DELETE CASCADE, expires BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS goal(id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES account ON DELETE CASCADE, version INTEGER NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS attachment(id TEXT PRIMARY KEY, owner TEXT REFERENCES account ON DELETE CASCADE, goal_id TEXT REFERENCES goal ON DELETE CASCADE, mime TEXT, encoded TEXT);
 CREATE INDEX IF NOT EXISTS goal_owner ON goal(owner,id);
 CREATE TABLE IF NOT EXISTS resource(id TEXT, kind TEXT, owner TEXT REFERENCES account ON DELETE CASCADE, goal_id TEXT REFERENCES goal ON DELETE CASCADE, PRIMARY KEY(owner,kind,id));
 CREATE TABLE IF NOT EXISTS receipt(owner TEXT REFERENCES account ON DELETE CASCADE, op TEXT, key TEXT, digest TEXT, result TEXT, goal_id TEXT REFERENCES goal ON DELETE CASCADE, PRIMARY KEY(owner,op,key));
@@ -75,6 +78,18 @@ def migrate(db):
         for row in db.sql("SELECT data FROM goal").fetchall():
             db.save(json.loads(row[0]))
         db.sql("INSERT INTO teaching_migration VALUES(1,?)", now())
+    if not db.sql("SELECT 1 FROM teaching_migration WHERE version=2").fetchone():
+        for id, owner, goal_id in db.sql(
+            "SELECT id,owner,goal_id FROM adjustment"
+        ).fetchall():
+            db.sql(
+                "INSERT INTO resource VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+                id,
+                "adjustments",
+                owner,
+                goal_id,
+            )
+        db.sql("INSERT INTO teaching_migration VALUES(2,?)", now())
 
 
 class Store:
@@ -148,6 +163,32 @@ class Store:
                     position,
                     body,
                 )
+                if key in (
+                    "plans",
+                    "profiles",
+                    "runs",
+                    "attempts",
+                    "adjustments",
+                    "memories",
+                    "documents",
+                    "schedules",
+                ):
+                    self.sql(
+                        "INSERT INTO resource VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+                        row["id"],
+                        key,
+                        owner,
+                        gid,
+                    )
+                if key == "plans":
+                    for task in row["tasks"]:
+                        self.sql(
+                            "INSERT INTO resource VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+                            task["id"],
+                            "tasks",
+                            owner,
+                            gid,
+                        )
                 if key == "runs":
                     self.sql(
                         "INSERT INTO checkpoint VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",

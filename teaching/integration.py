@@ -82,6 +82,8 @@ def verify(db, req, scope, gid):
 
 
 def authorize(db, g, p):
+    if p.get("goal_id", g["id"]) != g["id"]:
+        fail("GOAL_MISMATCH")
     callback = os.getenv("COMPANION_CALLBACK", "")
     if (
         not callback.startswith("https://")
@@ -194,6 +196,7 @@ def emit(db, g, kind, ref, grant, control=False):
     seq = db.sql(
         "UPDATE stream SET head=head+1 WHERE consumer=? RETURNING head", CLIENT
     ).fetchone()[0]
+    db.sql("DELETE FROM delivery WHERE consumer=? AND seq<=?", CLIENT, seq - 4096)
     body = {
         "event_id": uid(),
         "event_type": kind,
@@ -221,9 +224,11 @@ def distribute(db, g, start):
     for e in g["history"][start:]:
         if e["type"] in EVENTS:
             for (grant,) in db.sql(
-                "SELECT id FROM delegation WHERE owner=? AND goal_id=? AND active=1",
+                "SELECT id FROM delegation WHERE owner=? AND goal_id=? AND active=1 AND scope LIKE ? AND expires>?",
                 g["owner"],
                 g["id"],
+                "%summary:read%",
+                int(time.time()),
             ):
                 emit(db, g, e["type"], e["ref"], grant)
 
@@ -278,10 +283,14 @@ def events(req: Request, cursor: str = "", limit: int = 100):
 
 
 def page(db, n, limit):
+    head = db.sql("SELECT head FROM stream WHERE consumer=?", CLIENT).fetchone()
+    if head and (n < max(0, head[0] - 4096) or n > head[0]):
+        fail("RESYNC_REQUIRED", 410)
     rows = db.sql(
-        "SELECT seq,body FROM delivery WHERE consumer=? AND seq>? ORDER BY seq LIMIT ?",
+        "SELECT seq,body FROM delivery WHERE consumer=? AND seq>? AND (control=1 OR EXISTS (SELECT 1 FROM delegation g WHERE g.id=delivery.grant_id AND g.active=1 AND g.expires>?)) ORDER BY seq LIMIT ?",
         CLIENT,
         n,
+        int(time.time()),
         min(100, max(1, limit)),
     ).fetchall()
     return {

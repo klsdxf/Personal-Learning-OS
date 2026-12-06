@@ -35,6 +35,11 @@ def project(state):
             if checked["criteria"] == a["result"]["criteria"]
             else "requires_manual_review",
         )
+    elif state["kind"] == "rebuild_memory":
+        from .learning import project_memory
+
+        for record in state["goal"]["reviews"]:
+            project_memory(state["goal"], record)
     elif state["kind"] == "index":
         index_document(state["goal"], state["payload"])
     else:
@@ -75,10 +80,29 @@ def tick():
             return True
         if kind == "export":
             goals = db.all_goals(owner)
-            data = {"goals": goals}
+            for goal in goals:
+                goal["attachments"] = [
+                    {"id": r[0], "mime": r[1], "base64": r[2]}
+                    for r in db.sql(
+                        "SELECT id,mime,encoded FROM attachment WHERE owner=? AND goal_id=?",
+                        owner,
+                        goal["id"],
+                    )
+                ]
+            profiles = [
+                {"id": r[0], "fields": json.loads(r[1]), "created": r[2]}
+                for r in db.sql(
+                    "SELECT id,fields,created FROM global_profile WHERE owner=? ORDER BY created",
+                    owner,
+                )
+            ]
+            data = {"goals": goals, "global_profiles": profiles}
             if json.loads(raw)["format"] == "markdown":
                 data = {
-                    "content": "\n\n".join(
+                    "content": "# 通用画像\n"
+                    + json.dumps(profiles, ensure_ascii=False, indent=2)
+                    + "\n\n"
+                    + "\n\n".join(
                         "# "
                         + g["objective"]
                         + "\n\n"
@@ -106,14 +130,6 @@ def tick():
         from .integration import distribute
 
         distribute(db, g, start_at)
-        for m in g["memories"]:
-            db.sql(
-                "INSERT INTO resource VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
-                m["id"],
-                "memories",
-                owner,
-                gid,
-            )
         db.save(g)
         db.sql("UPDATE job SET status='completed',payload='{}' WHERE id=?", id)
     return True

@@ -21,6 +21,8 @@ const labels: Record<string, string> = {
   assess: "开始验收",
   submit: "提交答案",
   ask: "提问",
+  clarify: "澄清题意",
+  guide: "分步引导",
   hint: "方向提示",
   reveal: "查看解答",
   switch_case: "更换案例",
@@ -29,7 +31,7 @@ const labels: Record<string, string> = {
   skip: "跳过",
   end: "结束本轮",
   relearn: "返回教学",
-  teach: "学习案例",
+  case_failed:"案例未通过审核，请换题或跳过",teach: "学习案例",
   report: "验收报告",
   pending: "待学习",
   ended: "已结束",
@@ -90,7 +92,10 @@ function App() {
     api("goals")
       .then(async (list) => {
         const params = new URLSearchParams(location.search);
-        const saved = params.get("goal") || localStorage.getItem("goal");
+        const saved =
+          params.get("goal_id") ||
+          params.get("goal") ||
+          localStorage.getItem("goal");
         T(
           location.pathname.endsWith("/companion")
             ? "设置"
@@ -193,6 +198,17 @@ function App() {
         </table>
         <details>
           <summary>证据与申诉</summary>
+          {(a.attachments || []).map((x: Row) => (
+            <p key={x.id}>
+              <a
+                href={"/api/v1/attachments/" + x.id}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {x.title} · 自报截图
+              </a>
+            </p>
+          ))}
           <p>{a.question.prompt}</p>
           <p>证据编号 {a.id}</p>
           {form(
@@ -232,7 +248,9 @@ function App() {
             {form(
               async (d) => {
                 await api("auth/" + d.mode, "POST", d);
-                await load();
+                const p = new URLSearchParams(location.search);
+                await load(p.get("goal_id") || p.get("goal") || undefined);
+                if (location.pathname.endsWith("/companion")) T("设置");
               },
               <>
                 <label>
@@ -335,12 +353,17 @@ function App() {
                         )
                       ) : g.status === "archived" ||
                         g.status === "completed" ? (
-                        <p>{name(g.status)}，可在档案查看学习记录。</p>
+                        <p>{name(g.status)}，可在档案查看学习记录。{g.unmet?.length>0&&"尚未独立通过："+g.unmet.join("、")}</p>
                       ) : (
                         <>
                           {!g.profile_id && (
                             <>
                               <h2>确认起点</h2>
+                              {button("使用已保存的通用画像", () =>
+                                cmd("goals/" + g.id + "/profiles", {
+                                  use_global: true,
+                                }),
+                              )}
                               {form(
                                 (d) => cmd("goals/" + g.id + "/profiles", d),
                                 <>
@@ -366,7 +389,9 @@ function App() {
                                           {f.value || "未知"}（
                                           {f.source === "unknown"
                                             ? "待验证"
-                                            : "自述"}
+                                            : f.source === "confirmed_profile"
+                                              ? "已确认通用画像"
+                                              : "自述"}
                                           ）
                                         </p>
                                       ),
@@ -374,6 +399,12 @@ function App() {
                                     {button("确认画像", () =>
                                       cmd("profiles/" + p.id + "/decision", {
                                         decision: "accept",
+                                      }),
+                                    )}
+                                    {button("确认并保存为通用画像", () =>
+                                      cmd("profiles/" + p.id + "/decision", {
+                                        decision: "accept",
+                                        save_global: true,
                                       }),
                                     )}
                                     {button("拒绝", () =>
@@ -473,7 +504,47 @@ function App() {
                                 </>
                               )}
                               {run.node === "assess" && (
-                                <article>{attempt.question.prompt}</article>
+                                <article>
+                                  {attempt.question.prompt}
+                                  <label>
+                                    本地运行截图（自报证据）
+                                    <input
+                                      type="file"
+                                      accept="image/png,image/jpeg"
+                                      onChange={(e) => {
+                                        const file = e.target.files?.[0];
+                                        if (!file) return;
+                                        perform(async () => {
+                                          if (file.size > 3_000_000)
+                                            throw Error("截图超过 3 MB");
+                                          const base64 =
+                                            await new Promise<string>(
+                                              (resolve, reject) => {
+                                                const r = new FileReader();
+                                                r.onload = () =>
+                                                  resolve(
+                                                    String(r.result).split(
+                                                      ",",
+                                                    )[1],
+                                                  );
+                                                r.onerror = reject;
+                                                r.readAsDataURL(file);
+                                              },
+                                            );
+                                          await cmd(
+                                            "attempts/" +
+                                              attempt.id +
+                                              "/attachments",
+                                            { title: file.name, base64 },
+                                          );
+                                        });
+                                      }}
+                                    />
+                                  </label>
+                                  {(attempt.attachments || []).map((x: Row) => (
+                                    <p key={x.id}>{x.title} · 已附上</p>
+                                  ))}
+                                </article>
                               )}
                               {run.node === "report" && report(attempt)}
                               {run.messages.map((m: Row, i: number) => (
@@ -520,10 +591,55 @@ function App() {
                   )}
                   {tab === "档案" && (
                     <>
+                      <h2>学习历史</h2>
+                      <details>
+                        <summary>按时间或关键字查找记录</summary>
+                        <input
+                          aria-label="历史关键字或日期"
+                          value={query}
+                          onChange={(e) => Q(e.target.value)}
+                        />
+                        {[...g.history]
+                          .reverse()
+                          .filter((e: Row) =>
+                            [e.type, e.at, e.ref].join(" ").includes(query),
+                          )
+                          .map((e: Row) => (
+                            <p key={e.id}>
+                              {new Date(e.at).toLocaleString()} · {e.type}
+                            </p>
+                          ))}
+                      </details>
                       <h2>验收报告</h2>
                       {g.attempts.filter((a: Row) => a.result).map(report)}
                       <h2>三段复盘</h2>
                       {button("刷新记录", () => load(g.id))}
+                      {g.runs
+                        .filter(
+                          (r: Row) =>
+                            r.review_job &&
+                            !g.reviews.some((v: Row) => v.run_id === r.id),
+                        )
+                        .map((r: Row) => (
+                          <p key={r.id}>
+                            {button("查看复盘进度", async () => {
+                              const j = await api("jobs/" + r.review_job);
+                              if (j.status === "failed_retryable")
+                                await api(
+                                  "jobs/" + r.review_job + "/retry",
+                                  "POST",
+                                  {},
+                                );
+                              await load(g.id);
+                              if (j.status !== "completed")
+                                E(
+                                  j.status === "failed_retryable"
+                                    ? "复盘已重新排队"
+                                    : "复盘正在排队",
+                                );
+                            })}
+                          </p>
+                        ))}
                       {g.reviews.map((r: Row) => (
                         <article key={r.id}>
                           {r.sections.map((s: Row) => (
@@ -553,6 +669,9 @@ function App() {
                         </article>
                       ))}
                       <h2>学习记忆</h2>
+                      {button("从复盘重建记忆", () =>
+                        cmd("goals/" + g.id + "/rebuild-memory"),
+                      )}
                       {g.memories.map((m: Row) => (
                         <article key={m.id}>
                           <b>{m.key}</b>
@@ -603,6 +722,47 @@ function App() {
                       {features.includes("documents") && (
                         <>
                           <h2>参考资料</h2>
+                          <label>
+                            导入 PDF、Markdown 或文本
+                            <input
+                              type="file"
+                              accept=".pdf,.md,.txt,.py,.ts,.js"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (!file) return;
+                                perform(async () => {
+                                  if (file.size > 3_000_000)
+                                    throw Error("文件超过 3 MB");
+                                  if (
+                                    file.name.toLowerCase().endsWith(".pdf")
+                                  ) {
+                                    const base64 = await new Promise<string>(
+                                      (resolve, reject) => {
+                                        const reader = new FileReader();
+                                        reader.onload = () =>
+                                          resolve(
+                                            String(reader.result).split(",")[1],
+                                          );
+                                        reader.onerror = reject;
+                                        reader.readAsDataURL(file);
+                                      },
+                                    );
+                                    await cmd("documents", {
+                                      goal_id: g.id,
+                                      title: file.name,
+                                      format: "pdf",
+                                      base64,
+                                    });
+                                  } else
+                                    await cmd("documents", {
+                                      goal_id: g.id,
+                                      title: file.name,
+                                      text: await file.text(),
+                                    });
+                                });
+                              }}
+                            />
+                          </label>
                           {form(
                             (d) => cmd("documents", { ...d, goal_id: g.id }),
                             <>
@@ -697,6 +857,21 @@ function App() {
                             <article key={s.id}>
                               {s.key} ·{" "}
                               {new Date(s.due_at).toLocaleDateString()}{" "}
+                              {form(
+                                (d) =>
+                                  cmd(
+                                    "schedules/" + s.id,
+                                    { due_at: new Date(d.due).toISOString() },
+                                    "PATCH",
+                                  ),
+                                <input
+                                  required
+                                  aria-label="新的复习时间"
+                                  type="datetime-local"
+                                  name="due"
+                                />,
+                                "改期",
+                              )}
                               {button(s.paused ? "恢复排程" : "暂停排程", () =>
                                 cmd(
                                   "schedules/" + s.id,
@@ -742,6 +917,15 @@ function App() {
                   {tab === "设置" && (
                     <>
                       <h2>目标与账户</h2>
+                      {button(
+                        g.memory_enabled === false
+                          ? "开启学习记忆"
+                          : "关闭学习记忆",
+                        () =>
+                          cmd("goals/" + g.id + "/memory-settings", {
+                            enabled: g.memory_enabled === false,
+                          }),
+                      )}
                       <Advanced
                         key={g.id}
                         goal={g}
@@ -752,13 +936,22 @@ function App() {
                       {["json", "markdown"].map((format) =>
                         button("导出 " + format, async () => {
                           const job = await api("exports", "POST", { format });
-                          let snapshot = await api("jobs/"+job.job_id);
-                          for(let i=0; snapshot.status==="pending" && i<90; i++){
-                            await new Promise(resolve=>setTimeout(resolve,500));
-                            snapshot=await api("jobs/"+job.job_id);
+                          let snapshot = await api("jobs/" + job.job_id);
+                          for (
+                            let i = 0;
+                            snapshot.status === "pending" && i < 90;
+                            i++
+                          ) {
+                            await new Promise((resolve) =>
+                              setTimeout(resolve, 500),
+                            );
+                            snapshot = await api("jobs/" + job.job_id);
                           }
-                          if(!snapshot.data)throw Error("导出作业尚未完成，请检查教学 worker。");
-                          const data=snapshot.data;
+                          if (!snapshot.data)
+                            throw Error(
+                              "导出作业尚未完成，请检查教学 worker。",
+                            );
+                          const data = snapshot.data;
                           const url = URL.createObjectURL(
                             new Blob([
                               data.content ?? JSON.stringify(data, null, 2),

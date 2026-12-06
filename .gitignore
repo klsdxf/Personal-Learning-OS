@@ -4,4 +4,7 @@ __pycache__/
 .local/
 .env
 *.db*
+*.sqlite*
+node_modules/
+dist/
 .pytest_cache/

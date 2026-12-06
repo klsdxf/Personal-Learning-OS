@@ -103,7 +103,8 @@ def propose(g):
 
 ACTIONS = {
     "teach": ["ask", "hint", "reveal", "switch_case", "assess", "pause", "skip", "end"],
-    "assess": ["submit", "hint", "reveal", "pause", "end"],
+    "assess": ["submit", "clarify", "hint", "guide", "reveal", "pause", "end"],
+    "case_failed": ["switch_case", "skip", "end"],
     "paused": ["resume"],
     "report": ["assess", "relearn", "end"],
     "completed": [],
@@ -166,6 +167,17 @@ def adjust(g, row, choice):
     return row
 
 
+def choose_lesson(task):
+    from fastapi import HTTPException
+
+    try:
+        return lesson(task), "teach"
+    except HTTPException as exc:
+        if exc.detail != "CASE_REVIEW_FAILED":
+            raise
+        return {"quality": {"status": "failed", "attempts": 3}}, "case_failed"
+
+
 def start(g, task_id, p):
     t = find(active(g)["tasks"], task_id)
     if g["status"] != "active" or any(
@@ -193,17 +205,18 @@ def start(g, task_id, p):
         "trim_reason": "保留最近四次同概念验收",
         "strategy": g["strategy"],
     }
+    material, node = choose_lesson(t)
     r = {
         "context": context,
         "id": uid(),
         "task_id": task_id,
         "plan_id": g["active_plan_id"],
-        "lesson": lesson(t),
+        "lesson": material,
         "messages": [],
         "version": 0,
         "risk_accepted": bool(p.get("accept_risk")),
     }
-    wait(r, "teach")
+    wait(r, node)
     t["status"] = "in_progress"
     g["runs"].append(r)
     event(g, "task.started", r["id"])
@@ -241,15 +254,20 @@ def run_action(db, g, r, p):
         g["attempts"].append(a)
         r["attempt_id"] = a["id"]
         node = "assess"
-    elif action in ("ask", "hint", "reveal"):
+    elif action in ("ask", "clarify", "hint", "guide", "reveal"):
         q = r["lesson"]
         if node == "assess":
             a = find(g["attempts"], r["attempt_id"])
             q = a["question"]
             a["hints"].append({"kind": action, "at": now()})
-            if a["assistance"] != "revealed":
-                a["assistance"] = "revealed" if action == "reveal" else "hinted"
+            levels = ["independent", "hinted", "guided", "revealed"]
+            level = {"clarify": 0, "hint": 1, "guide": 2, "reveal": 3}[action]
+            a["assistance"] = levels[max(level, levels.index(a["assistance"]))]
         answer = "先定位包含等号的分支，再逐个代入读数。"
+        if action == "clarify":
+            answer = "请按题面所列顺序输入三个标签，用空格分隔。"
+        if action == "guide":
+            answer = f"先比较第一个读数 {q['inputs'][0]} 和阈值 {q['threshold']}，如果严格小于阈值就选低。"
         if action == "reveal":
             answer = " ".join(labels(q["threshold"], q["two"], q["inputs"]))
         r["messages"].append(
@@ -262,7 +280,7 @@ def run_action(db, g, r, p):
         )
     elif action == "switch_case":
         r.setdefault("prior_lessons", []).append(r["lesson"])
-        r["lesson"] = lesson(t)
+        r["lesson"], node = choose_lesson(t)
     elif action == "pause":
         r["resume_node"] = node
         t["status"] = "paused"
@@ -302,6 +320,21 @@ def run_action(db, g, r, p):
     return r
 
 
+def project_memory(g, row):
+    concept = task_for(g, row["task_id"])["concept"]
+    if not g.get("memory_enabled", True) or concept in g["suppressed"]:
+        return
+    memory = next((m for m in g["memories"] if m["key"] == concept), None)
+    if not memory:
+        memory = {"id": uid(), "key": concept}
+        g["memories"].append(memory)
+    if not memory.get("corrected"):
+        memory.update(
+            value=row["sections"][0]["text"], source=row["source"], review_id=row["id"]
+        )
+    g["memory_watermark"] = row["id"]
+
+
 def review(g, run_id):
     r = find(g["runs"], run_id)
     if any(x["run_id"] == run_id for x in g["reviews"]):
@@ -335,14 +368,7 @@ def review(g, run_id):
         ],
     }
     g["reviews"].append(row)
-    concept = task_for(g, r["task_id"])["concept"]
-    if g.get("memory_enabled", True) and concept not in g["suppressed"]:
-        memory = next((m for m in g["memories"] if m["key"] == concept), None)
-        if not memory:
-            memory = {"id": uid(), "key": concept}
-            g["memories"].append(memory)
-        if not memory.get("corrected"):
-            memory.update(value=row["sections"][0]["text"], source=source)
+    project_memory(g, row)
     if not result.get("demonstrated"):
         target = next((t for t in active(g)["tasks"] if t["status"] == "pending"), None)
         if target:

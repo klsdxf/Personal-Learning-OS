@@ -132,6 +132,11 @@ def execute(code, image):
                             "status": "output_limit",
                             "test_revision": TEST_REVISION,
                         }
+                    if proc.returncode in (137, 152):
+                        return {
+                            "status": "resource_limit",
+                            "test_revision": TEST_REVISION,
+                        }
                     if proc.returncode:
                         return {"status": "code_error", "test_revision": TEST_REVISION}
                     counts += output.decode(errors="replace").strip() == expected

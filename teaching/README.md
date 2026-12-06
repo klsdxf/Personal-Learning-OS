@@ -1,0 +1,61 @@
+# 教学系统 P0–P1
+
+在工作区根目录运行以下命令。首发课程面向想独立实现条件路由的学习者，包含单阈值和区间判断两项任务。每次验收产生新的读数、冻结的评分标准和可追溯的分项证据。开发模式使用确定性课程提供器，无需模型密钥。
+
+## 启动
+
+使用 Docker Compose 同时启动 PostgreSQL 16、API、React 工作台和 LangGraph worker。在 PowerShell 会话中设置数据库密码，建议使用随机的字母数字串以便放入连接 URL。
+
+```powershell
+$env:POSTGRES_PASSWORD = [guid]::NewGuid().ToString("N")
+docker compose -f compose.teaching.yaml up --build -d
+```
+
+再次启动已有数据卷时使用原密码。工作台位于 [localhost:8000](http://localhost:8000)，健康检查在 `/health`。在账户操作中选择「创建账户」，创建一个目标，确认画像与路线，然后开始任务。学习中可暂停、提问或进入独立验收。重新登录查看原报告，结束本轮后到「档案」查看复盘。导出和复盘需要 worker 在线。
+
+本地开发可使用 Python 3.12、Node 22 和 SQLite。创建虚拟环境后，在仓库根目录执行以下命令。
+
+```powershell
+python -m pip install -r teaching/requirements.txt
+npm.cmd ci --prefix web
+npm.cmd run build --prefix web
+python -m uvicorn teaching.api:app --host 127.0.0.1 --port 8000
+```
+
+在另一终端运行 `python -m teaching.worker`。SQLite 文件默认为 `.local/teaching.db`。API 与 worker 应使用同一个 `LEARNING_DB` 或 `DATABASE_URL`。使用 PostgreSQL 时为教学服务配置独立数据库或 schema。应用启动时事务性应用迁移。开发前端可运行 `npm.cmd run dev --prefix web`。
+
+## 验收与证据
+
+| 功能 | 入口和行为 |
+| --- | --- |
+| 画像、诊断和计划 | 可留空自述、跳过诊断、拒绝计划或接受前置风险。确认后才激活路线。调整生成新修订并可撤回。 |
+| 教学与评分 | 等待点持有 run 版本及 wait_id。重复提交复用同一回执。报告记录三个分项、输入、答案、辅助等级与 rubric 修订。独立通过才计入掌握。 |
+| 复盘、档案和隐私 | 先提交事实，再异步生成三段复盘、记忆及建议。可登记申诉、查询来源、更正或删除记忆。删除目标后立即封禁读取和执行，worker 清理分表，保留最小删除标记。 |
+| P1 资料和概念 | 支持 PDF、Markdown、文本、代码和有授权的网页摘录。按目标检索并引用 chunk、页码和版本。必须先修关系拒绝成环。 |
+| P1 复习、策略和分析 | 独立通过创建排程，间隔为 1、3、7、14、30 天。至少隔天开始的独立复验才能写保留结果。五种策略保留题目和评分规则。统计按层级和规则修订分组。 |
+| P1 隔离执行 | 专用 worker 运行固定测试版本的 Python 条件路由练习，返回分类和镜像摘要。API 与普通复盘 worker 无需访问 Docker。 |
+
+所有时间以 UTC 保存。业务写请求携带 `Idempotency-Key`，目标内操作提交目标版本，run 操作提交 run 版本及等待点。过期命令返回 409。客户端应刷新状态后重新确认。档案导出通过 `POST /api/v1/exports` 创建作业，再读取 `GET /api/v1/jobs/{job_id}`。结果需持有原用户会话，十分钟后失效。
+
+## 扩展开关
+
+`TEACHING_FEATURES` 为逗号分隔的模块名称。默认启用 `documents,concepts,reviews,strategies,analytics`。设置为空字符串运行纯 P0。已有报告可继续读取。
+
+启用 `executions` 时，在受信任的隔离执行主机上准备包含 Python 的 Linux 镜像、可访问同一数据库的教学代码和 Docker CLI。配置 `EXECUTION_IMAGE` 为本机已有镜像的完整 `仓库@sha256:摘要`，将相同的 `DATABASE_URL` 和包含 `executions` 的开关传给 API 与执行 worker，再运行 `python -m teaching.execution`。容器逐用例创建，无网、无卷挂载，以非特权 UID 运行，根文件系统只读，限制 CPU、内存、进程数、临时文件、输出和时间。开发套件测试版本为 `routing-1`。操作系统或 Docker 环境故障记为可重试环境错误。
+
+## 教学侧集成 v1
+
+配置登记回调 `COMPANION_CALLBACK` 和三个独立的服务端密钥 `TEACHING_TOKEN_SECRET`、`COMPANION_CLIENT_SECRET`、`COMPANION_EVENT_SECRET`，每项至少 32 字节。部署到 HTTPS 后设置 `COOKIE_SECURE=1`。搭子客户端先跳转到教学端 `/settings/integrations/companion`，传入 client_id、redirect_uri、state 与 scope。学习者选择目标，在「设置」确认授权。回调消费方负责校验原始 state。
+
+客户端以 client secret 作 Bearer 凭据，向 `POST /integration/v1/token` 提交 authorization_code 或 refresh_token。授权码一次有效，刷新时轮换刷新令牌，访问令牌有效期五分钟。学习摘要使用 summary:read，导航解析使用 intent:resolve。撤权立即阻止旧令牌读取。事件消费者使用单独的 event secret，先读 watermark，再拉取 events 并提交 ack。教学服务独立启动。
+
+## 回归
+
+```powershell
+python -m pip install httpx
+python -m unittest teaching.test_workflow -v
+```
+
+指定 `TEACHING_TEST_DATABASE_URL` 后，每个用例在临时 PostgreSQL schema 中运行。指定 `TEACHING_TEST_IMAGE` 后，增加真实 Docker 执行队列用例。浏览器验收先构建 web，安装 Playwright 和 Chromium 或本机 Edge，再设置 `TEACHING_BROWSER_TEST=1`、可选 `TEACHING_BROWSER_CHANNEL=msedge`，运行 `python -m unittest teaching.test_browser -v`。浏览器用例使用一次性数据库，检查桌面提交后通过移动尺寸的另一会话登录，读回同一报告。
+
+当前验收覆盖固定课程和本地教学身份链。更换课程或接入外部模型时应重新审核案例及评分锚点。跨系统的生产身份、外部模型预算、生产备份保留周期以及公网多租户沙箱仍需按部署环境验收。

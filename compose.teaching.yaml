@@ -17,8 +17,9 @@ services:
       context: .
       dockerfile: teaching/Dockerfile
     environment: &environment
+      COOKIE_SECURE: ${COOKIE_SECURE:-0}
       DATABASE_URL: postgresql://teaching:${POSTGRES_PASSWORD}@db/teaching
-      TEACHING_FEATURES: ${TEACHING_FEATURES:-documents,concepts,reviews,strategies,analytics}
+      TEACHING_FEATURES: ${TEACHING_FEATURES-documents,concepts,reviews,strategies,analytics}
       TEACHING_TOKEN_SECRET: ${TEACHING_TOKEN_SECRET:-}
       COMPANION_CLIENT_SECRET: ${COMPANION_CLIENT_SECRET:-}
       COMPANION_EVENT_SECRET: ${COMPANION_EVENT_SECRET:-}
@@ -27,7 +28,7 @@ services:
       db:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${TEACHING_PORT:-8000}:8000"
     healthcheck:
       test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 5s

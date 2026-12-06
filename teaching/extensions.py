@@ -66,7 +66,22 @@ def edge(g, p):
 def index_document(g, p):
     doc = find(g["documents"], p["id"])
     chunks = []
-    for page, body in enumerate(p["pages"], 1):
+    pages = p.get("pages")
+    if pages is None:
+        if p.get("format") == "pdf":
+            import base64
+            import io
+            from pypdf import PdfReader
+
+            reader = PdfReader(
+                io.BytesIO(base64.b64decode(p["content"], validate=True))
+            )
+            if len(reader.pages) > 200:
+                fail("PAGE_LIMIT")
+            pages = [page.extract_text() or "" for page in reader.pages]
+        else:
+            pages = [p["content"]]
+    for page, body in enumerate(pages, 1):
         for offset in range(0, len(body), 800):
             chunks.append(
                 {

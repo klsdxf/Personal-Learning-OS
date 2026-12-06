@@ -20,7 +20,16 @@ class BrowserAcceptance(unittest.TestCase):
         from playwright.sync_api import sync_playwright, expect
 
         with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
+            import secrets
+
+            for _ in range(20):
+                try:
+                    sock.bind(("127.0.0.1", 20000 + secrets.randbelow(20000)))
+                    break
+                except OSError:
+                    continue
+            else:
+                self.fail("No free browser test port")
             port = sock.getsockname()[1]
             sock.close()
             origin = f"http://127.0.0.1:{port}"
@@ -76,6 +85,7 @@ class BrowserAcceptance(unittest.TestCase):
                         "开始验收",
                     ):
                         page.get_by_role("button", name=step, exact=True).first.click()
+                    expect(page.get_by_label("三个分支标签")).to_be_visible()
                     prompt = (
                         page.locator("article").filter(has_text="报警分支").inner_text()
                     )
@@ -106,6 +116,37 @@ class BrowserAcceptance(unittest.TestCase):
                     )
                     page.get_by_role("button", name="结束本轮").click()
                     expect(page.get_by_role("heading", name="当前路线")).to_be_visible()
+                    page.locator("article").filter(
+                        has_text="区间判断的条件路由"
+                    ).get_by_role("button", name="开始任务").click()
+                    page.get_by_role("button", name="开始验收").click()
+                    page.get_by_role("button", name="查看解答").click()
+                    expect(page.get_by_label("三个分支标签")).to_be_visible()
+                    prompt = (
+                        page.locator("article").filter(has_text="报警分支").inner_text()
+                    )
+                    threshold = int(re.search(r"低于 (\d+)", prompt)[1])
+                    values = [
+                        int(i) for i in re.search(r"\[([^\]]+)\]", prompt)[1].split(",")
+                    ]
+                    page.get_by_label("三个分支标签").fill(
+                        " ".join(
+                            "低"
+                            if x < threshold
+                            else "中"
+                            if x <= threshold + 5
+                            else "高"
+                            for x in values
+                        )
+                    )
+                    page.get_by_role("button", name="提交答案").click()
+                    expect(
+                        page.locator("article").filter(has_text="已看答案")
+                    ).to_be_visible()
+                    page.get_by_role("button", name="档案", exact=True).click()
+                    expect(
+                        page.get_by_role("heading", name="通过 · 100 分")
+                    ).to_have_count(2)
                     browser.close()
             finally:
                 proc.terminate()

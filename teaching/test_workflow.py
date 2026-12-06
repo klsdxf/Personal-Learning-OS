@@ -21,6 +21,7 @@ class Workflow(unittest.TestCase):
         config = patch.dict(
             os.environ,
             {
+                "DATABASE_URL": os.getenv("TEACHING_TEST_DATABASE_URL", ""),
                 "LEARNING_DB": self.tmp.name + "/case.sqlite",
                 "TEACHING_TOKEN_SECRET": "s" * 32,
                 "COMPANION_EVENT_SECRET": "e" * 32,
@@ -30,6 +31,23 @@ class Workflow(unittest.TestCase):
         )
         config.start()
         self.addCleanup(config.stop)
+        if os.environ["DATABASE_URL"]:
+            import psycopg
+            from psycopg.conninfo import make_conninfo
+
+            schema = "teaching_test_" + uuid4().hex
+            url = os.environ["DATABASE_URL"]
+            with psycopg.connect(url) as conn:
+                conn.execute(f"CREATE SCHEMA {schema}")
+
+            def clean_schema():
+                with psycopg.connect(url) as conn:
+                    conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+            self.addCleanup(clean_schema)
+            os.environ["DATABASE_URL"] = make_conninfo(
+                url, options="-csearch_path=" + schema
+            )
         init()
         self.client = TestClient(app)
         self.login = "learner-" + uuid4().hex
@@ -118,8 +136,9 @@ class Workflow(unittest.TestCase):
         self.assertTrue(self.state()["attempts"][1]["result"]["demonstrated"])
         original = self.state()["attempts"][1]["result"]
         self.action(r, "end")
-        with patch.object(
-            worker, "review", side_effect=ValueError("synthetic failure")
+        with (
+            self.assertLogs(level="ERROR"),
+            patch.object(worker, "review", side_effect=ValueError("synthetic failure")),
         ):
             worker.tick()
         self.assertEqual(original, self.state()["attempts"][1]["result"])
@@ -151,6 +170,37 @@ class Workflow(unittest.TestCase):
         self.assertEqual(
             self.client.get("/api/v1/attempts/" + r["attempt_id"]).status_code, 404
         )
+
+    def test_self_report_and_checkpoint_stream(self):
+        r = self.action(self.run_task(), "assess")
+        r = self.action(r, "clarify")
+        a = self.state()["attempts"][0]
+        self.assertEqual(a["assistance"], "independent")
+        import base64
+
+        encoded = base64.b64encode(bytes.fromhex("89504e470d0a1a0a")).decode()
+        attachment = self.write(
+            "attempts/" + a["id"] + "/attachments",
+            {"title": "运行截图", "base64": encoded},
+        )
+        path = "/api/v1/attachments/" + attachment["id"]
+        self.assertEqual(self.client.get(path).headers["content-type"], "image/png")
+        event_path = "/api/v1/runs/" + r["id"] + "/events"
+        events = self.client.get(
+            event_path,
+            headers={
+                "Accept": "text/event-stream",
+                "Last-Event-ID": str(r["version"] - 1),
+            },
+        )
+        self.assertIn(r["wait_id"], events.text)
+        self.assertEqual(events.text.count("event: checkpoint"), 1)
+        r = self.action(r, "guide")
+        r = self.action(r, "hint")
+        self.action(r, "submit", {"answer": self.answer(r)})
+        self.assertEqual(self.state()["attempts"][0]["result"]["assistance"], "guided")
+        self.write("goals/" + self.id, method="DELETE")
+        self.assertEqual(self.client.get(path).status_code, 404)
 
     def test_concurrent_decision(self):
         p = self.route()
@@ -279,13 +329,87 @@ class Workflow(unittest.TestCase):
         ).json()
         self.assertIn("consent.revoked", [e["event_type"] for e in events["events"]])
 
+    def test_plan_refusal_adjustment_undo_and_appeal(self):
+        draft = self.route()
+        self.write("plans/" + draft["id"] + "/decision", {"decision": "reject"})
+        self.assertNotIn("active_plan_id", self.state())
+        draft = self.write(self.path("plans"))
+        self.write("plans/" + draft["id"] + "/decision", {"decision": "accept"})
+        r = self.write("tasks/" + draft["tasks"][0]["id"] + "/runs")
+        r = self.action(r, "assess")
+        r = self.action(r, "submit", {"answer": "未知"})
+        a = self.state()["attempts"][0]
+        appeal = self.write(
+            "attempts/" + a["id"] + "/appeals", {"reason": "请复查分项"}
+        )
+        worker.tick()
+        self.assertEqual(
+            self.state()["attempts"][0]["appeals"][0]["result_id"], a["result"]["id"]
+        )
+        self.assertEqual(
+            self.client.get("/api/v1/jobs/" + appeal["job_id"]).json()["status"],
+            "completed",
+        )
+        self.action(r, "end")
+        worker.tick()
+        change = self.state()["adjustments"][0]
+        path = "adjustments/" + change["id"] + "/decision"
+        applied = self.write(path, {"decision": "accept"})
+        self.assertNotEqual(applied["applied_plan_id"], draft["id"])
+        self.write(path, {"decision": "undo"})
+        versions = self.state()["plans"]
+        self.assertEqual(
+            versions[-1]["tasks"][1]["minutes"], draft["tasks"][1]["minutes"]
+        )
+        self.assertEqual(self.state()["attempts"][0]["result"], a["result"])
+
+    @unittest.skipUnless(
+        os.getenv("TEACHING_TEST_IMAGE"), "supply a local digest-pinned Docker image"
+    )
+    def test_isolated_execution_worker(self):
+        from teaching import execution
+
+        with patch.dict(
+            os.environ,
+            {
+                "TEACHING_FEATURES": "executions",
+                "EXECUTION_IMAGE": os.getenv("TEACHING_TEST_IMAGE", ""),
+            },
+        ):
+            for code, allowed in [
+                ("print('低' if int(input())<5 else '高')", {"passed"}),
+                ("print('bad')", {"not_passed"}),
+                ("print('a'*5000)", {"output_limit"}),
+                ("while True: pass", {"timeout", "resource_limit"}),
+                ("open('/readonly-check','w')", {"code_error"}),
+            ]:
+                item = self.write(
+                    "executions",
+                    {
+                        "goal_id": self.id,
+                        "language": "python",
+                        "code": code,
+                        "test_revision": "routing-1",
+                    },
+                )
+                execution.tick()
+                result = self.client.get("/api/v1/executions/" + item["id"]).json()
+                self.assertIn(result["status"], allowed, result)
+                self.assertEqual(result["result"]["test_revision"], "routing-1")
+
     def test_rubric_counterexamples(self):
         task = {"key": "branch-1"}
         for _ in range(30):
             q = course.problem(task)
             a = {"id": "a", "question": q, "assistance": "independent"}
             answer = course.labels(q["threshold"], True, q["inputs"])
-            self.assertTrue(course.grade(a, " ".join(answer), "")["demonstrated"])
+            correct = course.grade(a, " ".join(answer), "")
+            self.assertTrue(correct["demonstrated"])
+            correct["criteria"][0]["evidence_ref"] = "foreign-attempt"
+            self.assertEqual(
+                course.evaluate(a, correct["criteria"], True, "")["status"],
+                "insufficient_evidence",
+            )
             self.assertEqual(
                 course.grade(a, "?", "")["status"], "insufficient_evidence"
             )

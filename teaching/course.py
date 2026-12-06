@@ -95,7 +95,12 @@ def lesson(task, factory=problem):
     for _ in range(3):
         q = factory(task, practice=True)
         if (
-            q.get("family") == task["key"]
+            isinstance(q, dict)
+            and isinstance(q.get("threshold"), int)
+            and isinstance(q.get("inputs"), list)
+            and all(isinstance(x, int) for x in q["inputs"])
+            and q.get("two") == (task["key"] == "branch-1")
+            and q.get("family") == task["key"]
             and len(set(q.get("inputs", []))) == 3
             and q.get("prompt")
             and q.get("rubric") == RUBRIC
@@ -132,13 +137,33 @@ def grade(a, answer, external):
                 "submitted": values[i] if i < len(values) else None,
                 "score": 100 if i < len(values) and values[i] == expected[i] else 0,
                 "evidence_ref": a["id"],
+                "missing": i >= len(values),
+                "uncertainty": 0 if i < len(values) else 1,
             }
         )
+    return evaluate(a, evidence, len(values) == len(q["inputs"]), external)
+
+
+def evaluate(a, evidence, complete, external):
+    q = a["question"]
     weights = {c["id"]: c["weight"] for c in q["rubric"]["criteria"]}
+    valid = (
+        len(evidence) == len(weights)
+        and {e.get("criterion_id") for e in evidence} == set(weights)
+        and all(
+            e.get("evidence_ref") == a["id"]
+            and isinstance(e.get("score"), (int, float))
+            and 0 <= e["score"] <= 100
+            for e in evidence
+        )
+    )
+    if not valid:
+        evidence = []
+        complete = False
     score = sum(weights[e["criterion_id"]] * e["score"] for e in evidence)
     status = (
         "insufficient_evidence"
-        if len(values) != 3
+        if not complete
         else "passed"
         if score >= q["rubric"]["threshold"]
         and all(

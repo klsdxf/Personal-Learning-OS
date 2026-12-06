@@ -1,7 +1,6 @@
 import base64
 import hashlib
 import hmac
-import io
 import json
 import os
 import secrets
@@ -65,7 +64,10 @@ async def origin_guard(request, call_next):
         and urlsplit(origin).netloc != request.headers.get("host")
     ):
         return JSONResponse({"code": "INVALID_ORIGIN"}, 403)
-    return await call_next(request)
+    response = await call_next(request)
+    if request.url.path.startswith(("/api/", "/integration/")):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def identity(db, req, lock=False):
@@ -196,36 +198,6 @@ def owned(db, owner, domain, id):
     return db.goal(owner, row[0])
 
 
-def refs(db, g):
-    for domain in (
-        "plans",
-        "profiles",
-        "runs",
-        "attempts",
-        "adjustments",
-        "memories",
-        "documents",
-        "schedules",
-    ):
-        for row in g[domain]:
-            db.sql(
-                "INSERT INTO resource VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
-                row["id"],
-                domain,
-                g["owner"],
-                g["id"],
-            )
-    for p in g["plans"]:
-        for t in p["tasks"]:
-            db.sql(
-                "INSERT INTO resource VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
-                t["id"],
-                "tasks",
-                g["owner"],
-                g["id"],
-            )
-
-
 @app.get(API + "/jobs/{id}")
 def job(id: str, req: Request):
     with tx() as db:
@@ -243,6 +215,23 @@ def job(id: str, req: Request):
                 fail("EXPORT_EXPIRED", 410)
             value["data"] = export["data"]
         return value
+
+
+@app.get(API + "/attachments/{id}")
+def attachment(id: str, req: Request):
+    with tx() as db:
+        row = db.sql(
+            "SELECT mime,encoded FROM attachment WHERE owner=? AND id=? AND goal_id NOT IN (SELECT id FROM deleted_scope)",
+            identity(db, req),
+            id,
+        ).fetchone()
+        if not row:
+            fail("NOT_FOUND", 404)
+        return Response(
+            base64.b64decode(row[1]),
+            media_type=row[0],
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
 
 
 @app.get(API + "/memories")
@@ -314,6 +303,46 @@ def read(
                 return items[max(0, cursor) : max(0, cursor) + max(1, min(100, limit))]
         if domain == "tasks" and view == "reviews":
             return [r for r in g["reviews"] if r["task_id"] == id]
+        if (
+            domain == "runs"
+            and view == "events"
+            and "text/event-stream" in req.headers.get("accept", "")
+        ):
+            # Each response ends at the current durable watermark. EventSource
+            # reconnects with Last-Event-ID and a newly authenticated request.
+            from fastapi.responses import StreamingResponse
+
+            try:
+                after = int(req.headers.get("last-event-id", cursor))
+            except ValueError:
+                fail("INVALID_CURSOR")
+            rows = db.sql(
+                "SELECT version,wait_id,node,created FROM checkpoint WHERE owner=? AND goal_id=? AND run_id=? AND version>? ORDER BY version LIMIT 100",
+                owner,
+                g["id"],
+                id,
+                after,
+            ).fetchall()
+
+            def stream():
+                yield "retry: 2000\n\n"
+                for version, wait_id, node, created in rows:
+                    payload = json.dumps(
+                        {
+                            "run_id": id,
+                            "wait_id": wait_id,
+                            "version": version,
+                            "node": node,
+                            "at": created,
+                        }
+                    )
+                    yield f"id: {version}\nevent: checkpoint\ndata: {payload}\n\n"
+
+            return StreamingResponse(
+                stream(),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-store"},
+            )
         if domain == "runs" and view == "events":
             return [e for e in g["history"][max(0, cursor) :] if e["ref"] == id]
         if domain in ("attempts", "runs", "plans", "profiles") and not view:
@@ -331,7 +360,21 @@ def mutate(db, g, domain, id, act, p, method):
             integration.revoke(db, g, "consent.revoked", string(p, "grant_id"))
             return {"revoked": True}
         if act == "profiles":
-            return profile(g, p)
+            row = profile(g, p)
+            if p.get("use_global") is True:
+                saved = db.sql(
+                    "SELECT id,fields FROM global_profile WHERE owner=? ORDER BY created DESC,id DESC LIMIT 1",
+                    g["owner"],
+                ).fetchone()
+                if not saved:
+                    fail("NO_GLOBAL_PROFILE", 404)
+                row["fields"] = json.loads(saved[1])
+                for field in row["fields"].values():
+                    if field["value"]:
+                        field.update(source="confirmed_profile", source_id=saved[0])
+            return row
+        if act == "rebuild-memory":
+            return {"job_id": db.enqueue(g, "rebuild_memory", {})}
         if act == "memory-settings":
             if type(p.get("enabled")) != bool:
                 fail("INVALID_SETTING")
@@ -368,6 +411,36 @@ def mutate(db, g, domain, id, act, p, method):
                 "completed": ["archived"],
             }.get(g["status"], []):
                 fail("INVALID_TRANSITION")
+            if status in ("completed", "archived"):
+                demonstrated = {
+                    task_for(g, a["task_id"])["key"]
+                    for a in g["attempts"]
+                    if a.get("result", {}).get("demonstrated")
+                }
+                g["unmet"] = (
+                    [
+                        t["title"]
+                        for t in active(g)["tasks"]
+                        if t["key"] not in demonstrated
+                    ]
+                    if g.get("active_plan_id")
+                    else []
+                )
+                if status == "completed" and g["unmet"] and not p.get("end_early"):
+                    fail("UNMET_TASKS")
+                for r in g["runs"]:
+                    if r["node"] != "completed":
+                        from .learning import wait
+
+                        if r.get("attempt_id"):
+                            a = find(g["attempts"], r["attempt_id"])
+                            if a["status"] == "awaiting_answer":
+                                a["status"] = "invalidated"
+                        task_for(g, r["task_id"])["status"] = "ended"
+                        r["ended_at"] = now()
+                        wait(r, "completed")
+                        r["review_job"] = db.enqueue(g, "review", {"run_id": r["id"]})
+                        event(g, "task.ended", r["id"])
             g["status"] = status
             event(g, "goal." + status, g["id"])
             return {"status": status}
@@ -377,6 +450,14 @@ def mutate(db, g, domain, id, act, p, method):
         row["status"] = "confirmed" if ok else "rejected"
         if ok:
             g["profile_id"] = id
+            if p.get("save_global") is True:
+                db.sql(
+                    "INSERT INTO global_profile VALUES(?,?,?,?)",
+                    uid(),
+                    g["owner"],
+                    json.dumps(row["fields"]),
+                    now(),
+                )
         return row
     if domain == "plans" and act == "decision":
         row = find(g["plans"], id)
@@ -414,6 +495,43 @@ def mutate(db, g, domain, id, act, p, method):
         r = find(g["runs"], id)
         r["heartbeat_at"] = now()
         return {"node": r["node"], "heartbeat_at": r["heartbeat_at"]}
+    if domain == "attempts" and act == "attachments":
+        a = find(g["attempts"], id)
+        if (
+            a["status"] != "awaiting_answer"
+            or find(g["runs"], a["run_id"])["node"] != "assess"
+        ):
+            fail("ATTEMPT_CLOSED", 409)
+        encoded = string(p, "base64", limit=4_000_000)
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            fail("INVALID_ATTACHMENT")
+        if raw.startswith(bytes.fromhex("89504e470d0a1a0a")):
+            mime = "image/png"
+        elif raw.startswith(bytes.fromhex("ffd8ff")):
+            mime = "image/jpeg"
+        else:
+            fail("UNSUPPORTED_IMAGE")
+        items = a.setdefault("attachments", [])
+        if len(items) >= 3:
+            fail("ATTACHMENT_LIMIT")
+        ref = {
+            "id": uid(),
+            "kind": "self_report",
+            "title": string(p, "title", limit=200),
+            "mime": mime,
+        }
+        db.sql(
+            "INSERT INTO attachment VALUES(?,?,?,?,?)",
+            ref["id"],
+            g["owner"],
+            g["id"],
+            mime,
+            encoded,
+        )
+        items.append(ref)
+        return ref
     if domain == "attempts" and act == "appeals":
         a = find(g["attempts"], id)
         if "result" not in a:
@@ -457,22 +575,16 @@ def mutate(db, g, domain, id, act, p, method):
     if domain == "goals" and act == "documents":
         feature("documents")
         title = string(p, "title")
-        if p.get("format") == "pdf":
-            from pypdf import PdfReader
-
-            try:
-                pdf = PdfReader(
-                    io.BytesIO(
-                        base64.b64decode(
-                            string(p, "base64", limit=4_000_000), validate=True
-                        )
-                    )
-                )
-                pages = [page.extract_text() or "" for page in pdf.pages[:200]]
-            except Exception:
-                fail("INVALID_PDF")
-        else:
-            pages = [string(p, "text", limit=500000)]
+        fmt = p.get("format", "text")
+        if fmt not in ("pdf", "markdown", "text", "code", "web"):
+            fail("INVALID_FORMAT")
+        if fmt == "web" and p.get("licensed") is not True:
+            fail("LICENSE_REQUIRED")
+        content = (
+            string(p, "base64", limit=4_000_000)
+            if fmt == "pdf"
+            else string(p, "text", limit=500000)
+        )
         doc = {
             "id": uid(),
             "title": title,
@@ -481,7 +593,9 @@ def mutate(db, g, domain, id, act, p, method):
             "chunks": [],
         }
         g["documents"].append(doc)
-        doc["job_id"] = db.enqueue(g, "index", {"id": doc["id"], "pages": pages})
+        doc["job_id"] = db.enqueue(
+            g, "index", {"id": doc["id"], "format": fmt, "content": content}
+        )
         return doc
     if domain == "goals" and act == "concept-edges":
         return edge(g, p)
@@ -582,6 +696,18 @@ def command(
             result = g
             response.status_code = 201
         else:
+            if domain == "executions" and act == "retry" and req.method == "POST":
+                feature("executions")
+                if (
+                    db.sql(
+                        "UPDATE execution SET status='pending',result=NULL WHERE owner=? AND id=? AND status='environment_error'",
+                        owner,
+                        id,
+                    ).rowcount
+                    != 1
+                ):
+                    fail("NOT_RETRYABLE", 409)
+                return {"id": id, "status": "pending"}
             if domain == "jobs" and act == "retry":
                 if (
                     db.sql(
@@ -600,7 +726,16 @@ def command(
             if domain == "runs":
                 version = find(g["runs"], id)["version"]
             if version != p.get("expected_version"):
-                fail("STALE_VERSION", 409)
+                return JSONResponse(
+                    {
+                        "code": "STALE_VERSION",
+                        "retryable": False,
+                        "trace_id": uid(),
+                        "current_version": version,
+                        "state_path": API + "/goals/" + g["id"],
+                    },
+                    409,
+                )
             if domain == "goals" and req.method == "DELETE" and not act:
                 integration.revoke(db, g, "data.deleted")
                 db.sql("INSERT INTO deleted_scope VALUES(?,?,?)", id, "goal", now())
@@ -659,7 +794,6 @@ def command(
                 )
             integration.distribute(db, g, start_at)
             db.save(g)
-            refs(db, g)
         db.sql(
             "INSERT INTO receipt VALUES(?,?,?,?,?,?)",
             owner,
