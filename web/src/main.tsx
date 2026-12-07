@@ -59,6 +59,62 @@ function fields(e: FormEvent<HTMLFormElement>) {
   return Object.fromEntries(new FormData(e.currentTarget));
 }
 
+function SourcePassages({
+  runId,
+  queryId,
+  version,
+}: {
+  runId: string;
+  queryId: string;
+  version: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState<Row | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    setData(null);
+    setError("");
+    api("runs/" + runId + "/sources/" + queryId)
+      .then((value) => {
+        if (current) setData(value);
+      })
+      .catch(() => {
+        if (current) setError("无法读取引用，请重新展开后再试。");
+      });
+    return () => {
+      current = false;
+    };
+  }, [open, runId, queryId, version]);
+  return (
+    <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>查看引用原文</summary>
+      {open &&
+        (error ? (
+          <p role="alert">{error}</p>
+        ) : !data ? (
+          <p>正在读取引用…</p>
+        ) : (
+          <>
+            {data.items.map((s: Row) => (
+              <article key={s.id}>
+                <strong>{s.title}</strong>
+                <small>
+                  版本 {s.revision} · 第 {s.page} 页 · 字符位置 {s.offset + 1}
+                </small>
+                <blockquote>{s.text}</blockquote>
+              </article>
+            ))}
+            {data.unavailable > 0 && (
+              <p>{data.unavailable} 条引用的来源已不可用。</p>
+            )}
+          </>
+        ))}
+    </details>
+  );
+}
+
 function App() {
   const [logged, L] = useState(false),
     [goals, G] = useState<Row[]>([]),
@@ -715,17 +771,42 @@ function App() {
                               )}
                               {run.node === "report" && report(attempt)}
                               {run.messages.map((m: Row, i: number) => (
-                                <p key={i}>
-                                  {m.text} {m.reply}
-                                </p>
+                                <div key={i}>
+                                  <p>
+                                    {m.text} {m.reply}
+                                  </p>
+                                  {m.source_count > 0 &&
+                                    features.includes("documents") && (
+                                      <SourcePassages
+                                        runId={run.id}
+                                        queryId={m.source_query_id}
+                                        version={g.version}
+                                      />
+                                    )}
+                                </div>
                               ))}
                               {run.next_actions.includes("ask") &&
                                 form(
-                                  (d) => action("ask", d),
-                                  <label>
-                                    关于当前案例的问题
-                                    <input name="text" required />
-                                  </label>,
+                                  (d) =>
+                                    action("ask", {
+                                      text: d.text,
+                                      use_documents: d.use_documents === "on",
+                                    }),
+                                  <>
+                                    <label>
+                                      关于当前案例的问题
+                                      <input name="text" required />
+                                    </label>
+                                    {features.includes("documents") && (
+                                      <label>
+                                        <input
+                                          type="checkbox"
+                                          name="use_documents"
+                                        />
+                                        引用此目标的资料
+                                      </label>
+                                    )}
+                                  </>,
                                   "提问",
                                 )}
                               {run.next_actions.includes("submit") &&

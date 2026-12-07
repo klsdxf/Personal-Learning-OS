@@ -167,6 +167,19 @@ def commit_job(db, row):
     if kind == "export":
         goals = db.all_goals(owner)
         for goal in goals:
+            goal["source_citations"] = [
+                {
+                    "query_id": qid,
+                    "document_id": doc,
+                    "revision": rev,
+                    "chunk_id": chunk,
+                }
+                for qid, doc, rev, chunk in db.sql(
+                    "SELECT query_id,document_id,revision,chunk_id FROM source_citation WHERE owner=? AND goal_id=? ORDER BY query_id,position",
+                    owner,
+                    goal["id"],
+                )
+            ]
             goal["attachments"] = [
                 {"id": r[0], "mime": r[1], "base64": r[2]}
                 for r in db.sql(

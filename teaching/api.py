@@ -26,6 +26,7 @@ from .extensions import (
     feature,
     schedule,
     search,
+    source_passages,
 )
 from .learning import (
     active,
@@ -213,6 +214,13 @@ def owned(db, owner, domain, id):
     if not row:
         fail("NOT_FOUND", 404)
     return db.goal(owner, row[0])
+
+
+@app.get(API + "/runs/{run_id}/sources/{query_id}")
+def cited_passages(run_id: str, query_id: str, req: Request):
+    with tx() as db:
+        goal = owned(db, identity(db, req), "runs", run_id)
+        return source_passages(db, goal, run_id, query_id)
 
 
 @app.get(API + "/jobs/{id}")

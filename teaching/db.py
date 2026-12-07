@@ -68,6 +68,17 @@ def migrate(db):
         db.sql(
             f"CREATE INDEX IF NOT EXISTS {table}_page ON {table}(owner,goal_id,position)"
         )
+    db.sql(
+        "CREATE UNIQUE INDEX IF NOT EXISTS document_identity ON document_revision(owner,goal_id,id)"
+    )
+    db.sql("""CREATE TABLE IF NOT EXISTS source_citation(
+            query_id TEXT NOT NULL, position INTEGER NOT NULL, owner TEXT NOT NULL, goal_id TEXT NOT NULL,
+            document_id TEXT NOT NULL, revision TEXT NOT NULL, chunk_id TEXT NOT NULL,
+            PRIMARY KEY(query_id,position),
+            FOREIGN KEY(owner,goal_id,document_id) REFERENCES document_revision(owner,goal_id,id) ON DELETE CASCADE)""")
+    db.sql(
+        "CREATE INDEX IF NOT EXISTS citation_document ON source_citation(owner,goal_id,document_id)"
+    )
     db.sql("""CREATE TABLE IF NOT EXISTS checkpoint(
             wait_id TEXT PRIMARY KEY,owner TEXT NOT NULL,goal_id TEXT NOT NULL,run_id TEXT NOT NULL,
             version INTEGER NOT NULL,node TEXT NOT NULL,created TEXT NOT NULL,

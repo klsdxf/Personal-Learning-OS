@@ -98,7 +98,28 @@ class BrowserAcceptance(unittest.TestCase):
                     expect(page.get_by_text("当前策略 · 错题补救")).to_be_visible()
                     page.get_by_role("button", name="撤回上次切换").click()
                     expect(page.get_by_text("当前策略 · 案例优先")).to_be_visible()
+                    page.get_by_label("资料标题").fill("校准说明")
+                    page.get_by_label("正文", exact=True).fill("校准温度为 24 度。")
+                    page.get_by_role("button", name="保存资料").click()
+                    expect(page.get_by_text("校准说明 · queued")).to_be_visible()
+                    subprocess.run(
+                        [
+                            sys.executable,
+                            "-c",
+                            "from teaching.worker import tick; assert tick()",
+                        ],
+                        env=env,
+                        check=True,
+                        timeout=20,
+                    )
                     page.get_by_role("button", name="工作台", exact=True).click()
+                    page.get_by_label("关于当前案例的问题").fill("校准温度是多少？")
+                    page.get_by_label("引用此目标的资料").check()
+                    page.get_by_role("button", name="提问", exact=True).click()
+                    page.get_by_text("查看引用原文").click()
+                    expect(
+                        page.get_by_text("校准温度为 24 度。", exact=True)
+                    ).to_be_visible()
                     page.get_by_role("button", name="开始验收", exact=True).click()
                     expect(page.get_by_label("三个分支标签")).to_be_visible()
                     prompt = (

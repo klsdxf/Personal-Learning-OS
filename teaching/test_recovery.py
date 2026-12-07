@@ -44,6 +44,16 @@ class RecoveryTest(unittest.TestCase):
                         {"owner": owner, "id": None}, "export", {"format": "json"}
                     )
                     db.sql(
+                        "INSERT INTO source_citation VALUES(?,?,?,?,?,?,?)",
+                        uid(),
+                        0,
+                        owner,
+                        kept["id"],
+                        document,
+                        uid(),
+                        uid(),
+                    )
+                    db.sql(
                         "INSERT INTO delegation VALUES(?,?,?,?,?,?,?,?,?)",
                         grant,
                         owner,
@@ -87,6 +97,9 @@ class RecoveryTest(unittest.TestCase):
                         (restored["documents"], restored["memories"]), ([], [])
                     )
                     self.assertEqual(restored["suppressed"], ["边界"])
+                    self.assertEqual(
+                        db.sql("SELECT count(*) FROM source_citation").fetchone()[0], 0
+                    )
                     self.assertFalse(
                         db.sql(
                             "SELECT active FROM delegation WHERE id=?", grant

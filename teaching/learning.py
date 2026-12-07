@@ -509,14 +509,24 @@ def run_action(db, g, r, p):
             answer = ("；" if q["rubric"]["level"] == "L2" else " ").join(
                 expected_answers(q)
             )
-        r["messages"].append(
-            {
-                "kind": action,
-                "text": string(data, "text", False),
-                "reply": answer,
-                "at": now(),
-            }
-        )
+        message = {
+            "kind": action,
+            "text": string(data, "text", False),
+            "reply": answer,
+            "at": now(),
+        }
+        if action == "ask" and data.get("use_documents") is True:
+            from .extensions import cite_sources
+
+            query_id, count = cite_sources(db, g, string(data, "text"))
+            message.update(
+                source_query_id=query_id,
+                source_count=count,
+                reply="请展开引用，核对原文与资料版本。"
+                if count
+                else "当前目标资料中未找到可引用的片段，暂时无法从资料确认答案。",
+            )
+        r["messages"].append(message)
     elif action == "switch_case":
         r.setdefault("prior_lessons", []).append(r["lesson"])
         r["lesson"], node = choose_lesson(t)

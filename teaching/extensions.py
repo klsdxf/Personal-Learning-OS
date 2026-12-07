@@ -66,11 +66,21 @@ def edge(g, p):
 
 def search(g, query):
     feature("documents")
-    terms = re.findall(r"[a-z0-9_]+|[\u3400-\u9fff]", query.lower())
+    query = re.sub(
+        r"请问|为什么|是什么|怎么|如何|是否|里的|中的|我的|资料|请|的|吗|呢",
+        " ",
+        query.casefold(),
+    )
+    terms = set()
+    for word in re.findall(r"[a-z0-9_]+|[\u3400-\u9fff]+", query):
+        terms.add(word)
+        if len(word) > 2 and not word.isascii():
+            terms.update(word[i : i + 2] for i in range(len(word) - 1))
     hits = []
     for doc in g["documents"]:
         for c in doc.get("chunks", []):
-            score = sum(c["text"].lower().count(t) for t in set(terms))
+            body = c["text"].casefold()
+            score = sum(len(t) for t in terms if t in body)
             if score:
                 hits.append(
                     (
@@ -83,7 +93,61 @@ def search(g, query):
                         },
                     )
                 )
-    return [item for _, item in sorted(hits, key=lambda x: -x[0])[:8]]
+    ranked = [item for _, item in sorted(hits, key=lambda pair: -pair[0])]
+    distinct = {}
+    for hit in ranked:
+        distinct.setdefault(hit["document_id"], hit)
+    first = list(distinct.values())
+    first_ids = {hit["id"] for hit in first}
+    return (first + [hit for hit in ranked if hit["id"] not in first_ids])[:8]
+
+
+def cite_sources(db, g, query):
+    chosen = search(g, query)[:3]
+    query_id = uid()
+    for position, hit in enumerate(chosen):
+        db.sql(
+            "INSERT INTO source_citation VALUES(?,?,?,?,?,?,?)",
+            query_id,
+            position,
+            g["owner"],
+            g["id"],
+            hit["document_id"],
+            hit["revision"],
+            hit["id"],
+        )
+    return query_id, len(chosen)
+
+
+def source_passages(db, g, run_id, query_id):
+    feature("documents")
+    run = find(g["runs"], run_id)
+    message = next(
+        (m for m in run["messages"] if m.get("source_query_id") == query_id), None
+    )
+    if message is None:
+        fail("NOT_FOUND", 404)
+    documents = {d["id"]: d for d in g["documents"]}
+    passages = []
+    for doc_id, revision, chunk_id in db.sql(
+        "SELECT document_id,revision,chunk_id FROM source_citation WHERE owner=? AND goal_id=? AND query_id=? ORDER BY position",
+        g["owner"],
+        g["id"],
+        query_id,
+    ):
+        doc = documents.get(doc_id)
+        if doc and doc["revision"] == revision:
+            chunk = next((c for c in doc["chunks"] if c["id"] == chunk_id), None)
+            if chunk:
+                passages.append(
+                    {
+                        "document_id": doc_id,
+                        "title": doc["title"],
+                        "revision": revision,
+                        **chunk,
+                    }
+                )
+    return {"items": passages, "unavailable": message["source_count"] - len(passages)}
 
 
 def schedule(g, a):
