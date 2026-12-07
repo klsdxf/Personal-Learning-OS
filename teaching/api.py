@@ -17,7 +17,16 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException
 
 from .db import digest, fail, init, now, tx, uid
-from .extensions import STRATEGIES, analytics, edge, enabled, feature, schedule, search
+from .extensions import (
+    STRATEGIES,
+    STRATEGY_REVISION,
+    analytics,
+    edge,
+    enabled,
+    feature,
+    schedule,
+    search,
+)
 from .learning import (
     active,
     attempt_run,
@@ -188,6 +197,7 @@ def goals(req: Request, cursor: str = "", limit: int = 50):
             ],
             "next_cursor": page[-1]["id"] if len(page) < len(data) else None,
             "features": sorted(enabled()),
+            "strategy_options": STRATEGIES if "strategies" in enabled() else {},
         }
 
 
@@ -693,18 +703,48 @@ def mutate(db, g, domain, id, act, p, method):
         return edge(g, p)
     if domain == "goals" and act == "strategies":
         feature("strategies")
+        history = g["strategy_history"]
+        decision_kind = p.get("decision", "accept")
+        if decision_kind not in ("accept", "reject", "undo"):
+            fail("INVALID_DECISION")
         strategy = p.get("strategy")
-        if strategy not in STRATEGIES:
+        template = None
+        revision = STRATEGY_REVISION
+        if decision_kind == "undo":
+            latest = next(
+                (r for r in reversed(history) if r.get("decision") != "reject"), None
+            )
+            if (
+                not latest
+                or latest["id"] != p.get("selection_id")
+                or latest.get("decision") == "undo"
+            ):
+                fail("STALE_SELECTION", 409)
+            strategy = latest["previous"]
+            template = latest.get("previous_template")
+            revision = latest.get("previous_revision", STRATEGY_REVISION)
+        if not isinstance(strategy, str) or strategy not in STRATEGIES:
             fail("INVALID_STRATEGY")
         row = {
             "id": uid(),
             "previous": g["strategy"],
             "strategy": strategy,
-            "template": STRATEGIES[strategy],
+            "template": template or STRATEGIES[strategy],
+            "template_revision": revision,
+            "previous_template": g.get("strategy_template", STRATEGIES[g["strategy"]]),
+            "previous_revision": g.get("strategy_revision", STRATEGY_REVISION),
+            "decision": decision_kind,
             "at": now(),
         }
-        g["strategy_history"].append(row)
-        g["strategy"] = strategy
+        if decision_kind == "undo":
+            row["undoes"] = latest["id"]
+        history.append(row)
+        if decision_kind != "reject":
+            g.update(
+                strategy=strategy,
+                strategy_template=row["template"],
+                strategy_revision=revision,
+            )
         return row
     if domain == "schedules" and method == "PATCH":
         feature("reviews")

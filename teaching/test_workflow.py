@@ -326,7 +326,26 @@ class Workflow(unittest.TestCase):
             ).json(),
             [],
         )
-        self.write(self.path("strategies"), {"strategy": "错题补救"})
+        before = self.state()
+        selection = self.write(self.path("strategies"), {"strategy": "错题补救"})
+        self.assertEqual(self.state()["strategy_template"], selection["template"])
+        self.write(
+            self.path("strategies"), {"strategy": "项目驱动", "decision": "reject"}
+        )
+        self.assertEqual(self.state()["strategy"], "错题补救")
+        self.write(
+            self.path("strategies"),
+            {"decision": "undo", "selection_id": selection["id"]},
+        )
+        restored = self.state()
+        self.assertEqual(restored["strategy"], before["strategy"])
+        for key in ("plans", "runs", "attempts"):
+            self.assertEqual(restored[key], before[key])
+        self.write(
+            self.path("strategies"),
+            {"decision": "undo", "selection_id": selection["id"]},
+            status=409,
+        )
         r = self.action(r, "assess")
         r = self.action(r, "submit", {"answer": self.answer(r)})
         schedule = self.state()["schedules"][0]

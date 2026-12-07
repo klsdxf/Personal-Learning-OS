@@ -356,14 +356,19 @@ def adjust(g, row, choice):
 
 
 def choose_lesson(task):
-    from fastapi import HTTPException
+    from .course import CaseReviewFailed
 
     try:
         return lesson(task), "teach"
-    except HTTPException as exc:
-        if exc.detail != "CASE_REVIEW_FAILED":
-            raise
-        return {"quality": {"status": "failed", "attempts": 3}}, "case_failed"
+    except CaseReviewFailed as exc:
+        return {
+            "quality": {
+                "version": "routing-review-2",
+                "status": "failed",
+                "attempts": len(exc.reasons),
+                "previous_failures": exc.reasons,
+            }
+        }, "case_failed"
 
 
 def propose_question(g, run, index, task_id):

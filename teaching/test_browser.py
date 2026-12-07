@@ -82,9 +82,24 @@ class BrowserAcceptance(unittest.TestCase):
                         "生成学习路线",
                         "确认路线",
                         "开始任务",
-                        "开始验收",
                     ):
                         page.get_by_role("button", name=step, exact=True).first.click()
+                    page.get_by_text("案例审核记录").click()
+                    expect(
+                        page.get_by_text("审核版本 routing-review-2")
+                    ).to_be_visible()
+                    page.get_by_role("button", name="扩展", exact=True).click()
+                    page.get_by_label("预览策略").select_option("错题补救")
+                    page.get_by_role("button", name="保留当前策略").click()
+                    expect(page.get_by_label("预览策略")).to_have_value("案例优先")
+                    expect(page.get_by_text("当前策略 · 案例优先")).to_be_visible()
+                    page.get_by_label("预览策略").select_option("错题补救")
+                    page.get_by_role("button", name="应用策略").click()
+                    expect(page.get_by_text("当前策略 · 错题补救")).to_be_visible()
+                    page.get_by_role("button", name="撤回上次切换").click()
+                    expect(page.get_by_text("当前策略 · 案例优先")).to_be_visible()
+                    page.get_by_role("button", name="工作台", exact=True).click()
+                    page.get_by_role("button", name="开始验收", exact=True).click()
                     expect(page.get_by_label("三个分支标签")).to_be_visible()
                     prompt = (
                         page.locator("article").filter(has_text="报警分支").inner_text()

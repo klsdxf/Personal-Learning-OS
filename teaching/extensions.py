@@ -13,6 +13,7 @@ STRATEGIES = {
     "苏格拉底式": "等于阈值的读数应该落入哪一个分支？",
     "错题补救": "回看最近一次失败的分项，再代入边界值。",
 }
+STRATEGY_REVISION = "routing-strategies-1"
 DAYS = [1, 3, 7, 14, 30]
 
 

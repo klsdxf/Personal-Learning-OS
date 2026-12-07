@@ -41,13 +41,6 @@ const labels: Record<string, string> = {
   skipped: "已跳过",
 };
 const name = (s: string) => labels[s] || s;
-const strategies: Record<string, string> = {
-  案例优先: "对照示例的输入与输出。",
-  概念优先: "先说明等号如何影响分支。",
-  项目驱动: "把每个输入当作报警器的一项验收条件。",
-  苏格拉底式: "等于阈值时应进入哪一支？",
-  错题补救: "先核对上次报告里缺失的边界。",
-};
 async function api(path: string, method = "GET", data?: Row) {
   const r = await fetch("/api/v1/" + path, {
     method,
@@ -77,10 +70,17 @@ function App() {
   const [query, Q] = useState(""),
     [hits, H] = useState<Row[]>([]),
     [metrics, M] = useState<Row | null>(null);
+  const [strategies, setStrategies] = useState<Record<string, string>>({});
+  const [preview, setPreview] = useState("");
+  useEffect(() => setPreview(""), [g?.id, g?.strategy, tab]);
+  const selection = g?.strategy_history.findLast(
+    (r: Row) => r.decision !== "reject",
+  );
   async function load(id?: string) {
     const list = await api("goals");
     G(list.items);
     F(list.features);
+    setStrategies(list.strategy_options || {});
     L(true);
     if (id) {
       S(await api("goals/" + id));
@@ -607,7 +607,10 @@ function App() {
                                 ))}
                               {run.node === "teach" && (
                                 <>
-                                  <p>{strategies[g.strategy]}</p>
+                                  <p>
+                                    {g.strategy_template ||
+                                      strategies[g.strategy]}
+                                  </p>
                                   {run.context?.evidence_ids?.length > 0 && (
                                     <details>
                                       <summary>查看本轮引用的验收记录</summary>
@@ -631,6 +634,42 @@ function App() {
                                   </article>
                                 </>
                               )}
+                              {["teach", "case_failed"].includes(run.node) &&
+                                run.lesson.quality && (
+                                  <details>
+                                    <summary>案例审核记录</summary>
+                                    {run.lesson.quality.checked?.length > 0 && (
+                                      <p>
+                                        已核验 ·{" "}
+                                        {run.lesson.quality.checked.join("、")}
+                                      </p>
+                                    )}
+                                    {run.lesson.quality.unverified?.length >
+                                      0 && (
+                                      <p>
+                                        待验证 ·{" "}
+                                        {run.lesson.quality.unverified.join(
+                                          "、",
+                                        )}
+                                      </p>
+                                    )}
+                                    {run.lesson.quality.previous_failures
+                                      ?.length > 0 && (
+                                      <ol>
+                                        {run.lesson.quality.previous_failures.map(
+                                          (reason: string, i: number) => (
+                                            <li key={i}>{reason}</li>
+                                          ),
+                                        )}
+                                      </ol>
+                                    )}
+                                    {run.lesson.quality.version && (
+                                      <small>
+                                        审核版本 {run.lesson.quality.version}
+                                      </small>
+                                    )}
+                                  </details>
+                                )}
                               {run.node === "assess" && (
                                 <article>
                                   {attempt.question.prompt}
@@ -911,21 +950,44 @@ function App() {
                       {features.includes("strategies") && (
                         <>
                           <h2>教学策略</h2>
-                          {form(
-                            (d) => cmd("goals/" + g.id + "/strategies", d),
+                          <p>当前策略 · {g.strategy}</p>
+                          <label>
+                            预览策略
                             <select
-                              aria-label="策略"
-                              name="strategy"
-                              defaultValue={g.strategy}
+                              disabled={busy}
+                              value={preview || g.strategy}
+                              onChange={(e) => setPreview(e.target.value)}
                             >
-                              {Object.entries(strategies).map(([k, v]) => (
-                                <option key={k} value={k}>
-                                  {k} · {v}
-                                </option>
+                              {Object.keys(strategies).map((k) => (
+                                <option key={k}>{k}</option>
                               ))}
-                            </select>,
-                            "应用策略",
+                            </select>
+                          </label>
+                          <p>{strategies[preview || g.strategy]}</p>
+                          {preview && preview !== g.strategy && (
+                            <>
+                              {button("应用策略", () =>
+                                cmd("goals/" + g.id + "/strategies", {
+                                  strategy: preview,
+                                }),
+                              )}
+                              {button("保留当前策略", async () => {
+                                await cmd("goals/" + g.id + "/strategies", {
+                                  strategy: preview,
+                                  decision: "reject",
+                                });
+                                setPreview("");
+                              })}
+                            </>
                           )}
+                          {selection &&
+                            selection.decision !== "undo" &&
+                            button("撤回上次切换", () =>
+                              cmd("goals/" + g.id + "/strategies", {
+                                decision: "undo",
+                                selection_id: selection.id,
+                              }),
+                            )}
                         </>
                       )}
                       {features.includes("documents") && (
