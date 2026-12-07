@@ -122,6 +122,81 @@ def propose(g):
     return row
 
 
+def revise(g, p):
+    from .course import rubric_for
+    from datetime import date
+
+    prior = active(g)
+    if p.get("base_plan") != prior["id"]:
+        fail("STALE_PLAN", 409)
+    if any(r["node"] != "completed" for r in g["runs"]):
+        fail("OPEN_RUN", 409)
+    row = deepcopy(prior)
+    changes = []
+    for key in ("objective", "deadline"):
+        before = g.get(key, "")
+        after = string(p, key, required=key == "objective") if key in p else before
+        if key == "deadline" and after:
+            try:
+                date.fromisoformat(after)
+            except ValueError:
+                fail("INVALID_DEADLINE")
+        row[key] = after
+        if before != after:
+            changes.append({"field": key, "from": before, "to": after})
+    edits = p.get("tasks", {})
+    if not isinstance(edits, dict) or set(edits) - {t["id"] for t in row["tasks"]}:
+        fail("INVALID_TASKS")
+    mapping = {t["id"]: uid() for t in row["tasks"]}
+    for task in row["tasks"]:
+        edit = edits.get(task["id"], {})
+        if not isinstance(edit, dict) or set(edit) - {
+            "required",
+            "depends_on",
+            "level",
+        }:
+            fail("INVALID_TASK_EDIT")
+        for field, value in edit.items():
+            old = task["rubric"]["level"] if field == "level" else task.get(field, True)
+            if field == "level":
+                if not isinstance(value, str) or value not in LEVELS:
+                    fail("INVALID_LEVEL")
+                task.update(rubric=rubric_for(value), definition=LEVELS[value])
+                if value != old:
+                    task["status"] = "pending"
+            elif field == "required":
+                if type(value) != bool:
+                    fail("INVALID_TASK_EDIT")
+                task[field] = value
+            else:
+                if not isinstance(value, list) or any(
+                    not isinstance(i, str) or i not in mapping for i in value
+                ):
+                    fail("INVALID_DEPENDENCY")
+                task[field] = list(dict.fromkeys(value))
+            if value != old:
+                changes.append(
+                    {"task": task["title"], "field": field, "from": old, "to": value}
+                )
+        task["depends_on"] = [mapping[i] for i in task["depends_on"]]
+        task["id"] = mapping[task["id"]]
+    if not changes:
+        fail("NO_CHANGES")
+    row.update(
+        id=uid(),
+        parent_id=prior["id"],
+        base_task_states={t["id"]: t["status"] for t in prior["tasks"]},
+        status="pending_confirmation",
+        diff=changes,
+    )
+    validate_plan(row)
+    for draft in g["plans"]:
+        if draft["status"] == "pending_confirmation":
+            draft["status"] = "superseded"
+    g["plans"].append(row)
+    return row
+
+
 ACTIONS = {
     "teach": ["ask", "hint", "reveal", "switch_case", "assess", "pause", "skip", "end"],
     "assess": ["submit", "clarify", "hint", "guide", "reveal", "pause", "end"],
@@ -144,6 +219,9 @@ def wait(run, node):
 
 def adjust(g, row, choice):
     prior = active(g)
+    if choice == "reject" and row["status"] == "pending_confirmation":
+        row["status"] = "rejected"
+        return row
     undo = choice == "undo" and row["status"] == "accepted"
     base = row.get("applied_plan_id") if undo else row["plan_id"]
     if prior["id"] != base or any(r["node"] != "completed" for r in g["runs"]):
@@ -151,14 +229,15 @@ def adjust(g, row, choice):
     old = find(prior["tasks"], row.get("applied_task_id") if undo else row["task_id"])
     if old["status"] != "pending":
         fail("TASK_STARTED", 409)
-    if not undo and not decision(row, {"decision": choice}):
-        row["status"] = "rejected"
-        return row
+    if not undo:
+        decision(row, {"decision": choice})
     revised = deepcopy(prior)
+    field = row.get("field", "minutes")
+    new_value = row["from"] if undo else row["to"]
     mapping = {t["id"]: uid() for t in revised["tasks"]}
     for t in revised["tasks"]:
         if t["id"] == old["id"]:
-            t["minutes"] = row["from"] if undo else row["to"]
+            t[field] = new_value
         t["depends_on"] = [mapping[k] for k in t["depends_on"]]
         t["id"] = mapping[t["id"]]
     revised.update(
@@ -168,8 +247,9 @@ def adjust(g, row, choice):
         diff=[
             {
                 "task": old["key"],
-                "from": old["minutes"],
-                "to": row["from"] if undo else row["to"],
+                "field": field,
+                "from": old.get(field),
+                "to": new_value,
             }
         ],
     )
@@ -199,16 +279,44 @@ def choose_lesson(task):
         return {"quality": {"status": "failed", "attempts": 3}}, "case_failed"
 
 
-def start(g, task_id, p):
-    t = find(active(g)["tasks"], task_id)
+def propose_question(g, run, index, task_id):
+    if type(index) != int or not 0 <= index < len(run["messages"]):
+        fail("UNKNOWN_QUESTION")
+    message = run["messages"][index]
+    if message["kind"] != "ask" or not message["text"]:
+        fail("UNKNOWN_QUESTION")
+    target = find(active(g)["tasks"], task_id)
+    if target["status"] != "pending":
+        fail("TASK_STARTED", 409)
+    source = {"run_id": run["id"], "message_index": index, "text": message["text"]}
+    before = target.get("questions", [])
+    if source in before:
+        fail("QUESTION_ALREADY_PLANNED", 409)
+    row = {
+        "id": uid(),
+        "plan_id": g["active_plan_id"],
+        "task_id": task_id,
+        "field": "questions",
+        "from": before,
+        "to": [*before, source],
+        "status": "pending_confirmation",
+    }
+    g["adjustments"].append(row)
+    return row
+
+
+def start(g, task_id, p, review_schedule=None):
+    t = task_for(g, task_id) if review_schedule else find(active(g)["tasks"], task_id)
     if g["status"] != "active" or any(
         r["node"] not in ("paused", "completed") for r in g["runs"]
     ):
         fail("GOAL_BUSY", 409)
-    if t["status"] == "paused":
+    if not review_schedule and t["status"] == "paused":
         fail("RESUME_EXISTING_RUN", 409)
-    if any(task_for(g, k)["status"] != "ended" for k in t["depends_on"]) and not p.get(
-        "accept_risk"
+    if (
+        not review_schedule
+        and any(task_for(g, k)["status"] != "ended" for k in t["depends_on"])
+        and not p.get("accept_risk")
     ):
         fail("PREREQUISITE_RISK")
     records = [
@@ -246,7 +354,12 @@ def start(g, task_id, p):
         "risk_accepted": bool(p.get("accept_risk")),
     }
     wait(r, node)
-    t["status"] = "in_progress"
+    if review_schedule:
+        r.update(
+            schedule_id=review_schedule["id"], due_revision=review_schedule["revision"]
+        )
+    else:
+        t["status"] = "in_progress"
     g["runs"].append(r)
     event(g, "task.started", r["id"])
     return r
@@ -272,6 +385,7 @@ def run_action(db, g, r, p):
         a = {
             "id": uid(),
             "run_id": r["id"],
+            "assessment_kind": "review" if r.get("schedule_id") else "task",
             "task_id": t["id"],
             "question": problem(t, used=used),
             "assistance": "independent",
@@ -314,7 +428,8 @@ def run_action(db, g, r, p):
         r["lesson"], node = choose_lesson(t)
     elif action == "pause":
         r["resume_node"] = node
-        t["status"] = "paused"
+        if not r.get("schedule_id"):
+            t["status"] = "paused"
         node = "paused"
     elif action == "resume":
         if any(
@@ -323,7 +438,8 @@ def run_action(db, g, r, p):
         ):
             fail("GOAL_BUSY", 409)
         node = r["resume_node"]
-        t["status"] = "in_progress"
+        if not r.get("schedule_id"):
+            t["status"] = "in_progress"
     elif action == "submit":
         a = find(g["attempts"], r["attempt_id"])
         answer = string(data, "answer")
@@ -342,7 +458,8 @@ def run_action(db, g, r, p):
     elif action in ("skip", "end"):
         if node == "assess":
             find(g["attempts"], r["attempt_id"])["status"] = "invalidated"
-        t["status"] = "skipped" if action == "skip" else "ended"
+        if not r.get("schedule_id"):
+            t["status"] = "skipped" if action == "skip" else "ended"
         node = "completed"
         r["ended_at"] = now()
         r["review_job"] = db.enqueue(g, "review", {"run_id": r["id"]})
@@ -408,7 +525,12 @@ def review(g, run_id):
     }
     g["reviews"].append(row)
     project_memory(g, row)
-    if not result.get("demonstrated"):
+    if (
+        not result.get("demonstrated")
+        and not r.get("schedule_id")
+        and r["plan_id"] == g.get("active_plan_id")
+        and g["status"] == "active"
+    ):
         target = next((t for t in active(g)["tasks"] if t["status"] == "pending"), None)
         if target:
             g["adjustments"].append(
@@ -421,4 +543,13 @@ def review(g, run_id):
                     "to": target["minutes"] + 5,
                 }
             )
+            authorization = g.get("timing_authorization")
+            if (
+                authorization
+                and authorization["enabled"]
+                and all(item["node"] == "completed" for item in g["runs"])
+            ):
+                suggestion = g["adjustments"][-1]
+                suggestion["authorization_id"] = authorization["id"]
+                adjust(g, suggestion, "accept")
     event(g, "review.committed", row["id"])

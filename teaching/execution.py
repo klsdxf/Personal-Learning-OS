@@ -12,16 +12,26 @@ from .learning import string
 
 TEST_REVISION = "routing-1"
 # The worker compares stdout outside the container. Each case uses a fresh container.
-CASES = ((4, "低"), (5, "高"), (9, "高"))
+LEGACY_CASES = ((4, "低"), (5, "高"), (9, "高"))
+SUITES = {
+    "routing-1": LEGACY_CASES,
+    "routing-2": (*LEGACY_CASES, (-1, "低"), (6, "高")),
+}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS execution(id TEXT PRIMARY KEY,owner TEXT REFERENCES account ON DELETE CASCADE,goal_id TEXT REFERENCES goal ON DELETE CASCADE, code TEXT, status TEXT, lease BIGINT, claim TEXT, result TEXT, created TEXT);
+CREATE TABLE IF NOT EXISTS execution_test(execution_id TEXT PRIMARY KEY REFERENCES execution ON DELETE CASCADE,revision TEXT NOT NULL,cases TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS execution_ready ON execution(status,lease);
 """
 
 
 def enqueue(db, g, p):
     feature("executions")
-    if p.get("language") != "python" or p.get("test_revision") != TEST_REVISION:
+    revision = p.get("test_revision")
+    if (
+        p.get("language") != "python"
+        or not isinstance(revision, str)
+        or revision not in SUITES
+    ):
         from .db import fail
 
         fail("UNSUPPORTED_EXECUTION")
@@ -38,7 +48,13 @@ def enqueue(db, g, p):
         None,
         now(),
     )
-    return {"id": id, "status": "pending", "test_revision": TEST_REVISION}
+    db.sql(
+        "INSERT INTO execution_test VALUES(?,?,?)",
+        id,
+        revision,
+        json.dumps(SUITES[revision]),
+    )
+    return {"id": id, "status": "pending", "test_revision": revision}
 
 
 def docker(*args, input=None, timeout=10):
@@ -47,11 +63,11 @@ def docker(*args, input=None, timeout=10):
     )
 
 
-def execute(code, image):
+def execute(code, image, revision=TEST_REVISION, cases=LEGACY_CASES):
     if not re.fullmatch(r"[A-Za-z0-9./:_-]+@sha256:[0-9a-f]{64}", image):
         return {"status": "environment_error", "retryable": True}
     counts = 0
-    for value, expected in CASES:
+    for value, expected in cases:
         name = "teaching-" + uid()
         # Feed a one-line JSON envelope to the runner. No host path is mounted.
         wrapper = (
@@ -124,21 +140,21 @@ def execute(code, image):
                             "status": "output_limit"
                             if overflow.is_set()
                             else "timeout",
-                            "test_revision": TEST_REVISION,
+                            "test_revision": revision,
                         }
                     reader.join(1)
                     if overflow.is_set():
                         return {
                             "status": "output_limit",
-                            "test_revision": TEST_REVISION,
+                            "test_revision": revision,
                         }
                     if proc.returncode in (137, 152):
                         return {
                             "status": "resource_limit",
-                            "test_revision": TEST_REVISION,
+                            "test_revision": revision,
                         }
                     if proc.returncode:
-                        return {"status": "code_error", "test_revision": TEST_REVISION}
+                        return {"status": "code_error", "test_revision": revision}
                     counts += output.decode(errors="replace").strip() == expected
                 finally:
                     if proc.poll() is None:
@@ -147,10 +163,10 @@ def execute(code, image):
         finally:
             docker("rm", "-f", name)
     return {
-        "status": "passed" if counts == len(CASES) else "not_passed",
+        "status": "passed" if counts == len(cases) else "not_passed",
         "passed": counts,
-        "total": len(CASES),
-        "test_revision": TEST_REVISION,
+        "total": len(cases),
+        "test_revision": revision,
     }
 
 
@@ -171,12 +187,20 @@ def tick():
             claim,
             row[0],
         )
+        snapshot = db.sql(
+            "SELECT revision,cases FROM execution_test WHERE execution_id=?", row[0]
+        ).fetchone()
+        revision, cases = (
+            (snapshot[0], json.loads(snapshot[1]))
+            if snapshot
+            else (TEST_REVISION, LEGACY_CASES)
+        )
     image = os.getenv("EXECUTION_IMAGE", "")
     try:
-        result = execute(row[1], image)
+        result = execute(row[1], image, revision, cases)
     except (OSError, subprocess.SubprocessError):
         result = {"status": "environment_error", "retryable": True}
-    result.update(image=image, test_revision=TEST_REVISION)
+    result.update(image=image, test_revision=revision)
     with tx(True) as db:
         db.sql(
             "UPDATE execution SET status=?,result=?,claim=NULL WHERE id=? AND claim=?",

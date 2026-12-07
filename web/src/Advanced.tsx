@@ -35,7 +35,7 @@ export function Advanced({ goal, features, api, reload }: Props) {
           <h3>验证 Python 代码</h3>
           <p>
             读取一个整数。低于 5 时输出「低」，否则输出「高」。测试版本
-            routing-1。
+            routing-2。
           </p>
           <label>
             程序
@@ -50,7 +50,7 @@ export function Advanced({ goal, features, api, reload }: Props) {
                   goal_id: goal.id,
                   language: "python",
                   code,
-                  test_revision: "routing-1",
+                  test_revision: "routing-2",
                 });
                 setId(r.id);
                 setResult(r);

@@ -25,7 +25,7 @@ LEVELS = {
 }
 
 
-def plan(g, assumptions, level="L3"):
+def rubric_for(level):
     if level not in LEVELS:
         fail("INVALID_LEVEL")
     rubric = {**RUBRIC, "level": level}
@@ -40,6 +40,11 @@ def plan(g, assumptions, level="L3"):
                 }[level]
             ],
         )
+    return rubric
+
+
+def plan(g, assumptions, level="L3"):
+    rubric = rubric_for(level)
     tasks = []
     for i, concept in enumerate(CONCEPTS):
         tasks.append(

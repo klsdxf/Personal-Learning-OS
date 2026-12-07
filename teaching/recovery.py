@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 from .db import init, tx
-from .integration import revoke
+from .integration import forget_account, revoke
 
 
 def ledger():
@@ -46,6 +46,8 @@ def replay(manifest):
                 deleted_at,
             )
             if kind in ("goal", "account"):
+                if kind == "account":
+                    forget_account(db, rid)
                 where = "owner=?" if kind == "account" else "id=?"
                 for (raw,) in db.sql(
                     f"SELECT data FROM goal WHERE {where}", rid

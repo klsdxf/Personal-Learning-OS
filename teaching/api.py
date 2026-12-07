@@ -28,6 +28,8 @@ from .learning import (
     new_goal,
     profile,
     propose,
+    propose_question,
+    revise,
     run_action,
     start,
     string,
@@ -381,6 +383,12 @@ def mutate(db, g, domain, id, act, p, method):
                 fail("INVALID_SETTING")
             g["memory_enabled"] = p["enabled"]
             return {"enabled": g["memory_enabled"]}
+        if act == "timing-authorization":
+            if type(p.get("enabled")) != bool:
+                fail("INVALID_SETTING")
+            authorization = {"id": uid(), "enabled": p["enabled"], "at": now()}
+            g["timing_authorization"] = authorization
+            return authorization
         if act == "diagnostics":
             row = {
                 "id": uid(),
@@ -402,6 +410,8 @@ def mutate(db, g, domain, id, act, p, method):
             g["diagnostics"].append(row)
             return row
         if act == "plans":
+            if "base_plan" in p:
+                return revise(g, p)
             return propose(g)
         if method == "PATCH":
             status = p.get("status")
@@ -418,7 +428,8 @@ def mutate(db, g, domain, id, act, p, method):
                     [
                         t["title"]
                         for t in active(g)["tasks"]
-                        if (t["key"], t["rubric"]["level"]) not in demonstrated
+                        if t.get("required", True)
+                        and (t["key"], t["rubric"]["level"]) not in demonstrated
                     ]
                     if g.get("active_plan_id")
                     else []
@@ -433,7 +444,8 @@ def mutate(db, g, domain, id, act, p, method):
                             a = find(g["attempts"], r["attempt_id"])
                             if a["status"] == "awaiting_answer":
                                 a["status"] = "invalidated"
-                        task_for(g, r["task_id"])["status"] = "ended"
+                        if not r.get("schedule_id"):
+                            task_for(g, r["task_id"])["status"] = "ended"
                         r["ended_at"] = now()
                         wait(r, "completed")
                         r["review_job"] = db.enqueue(g, "review", {"run_id": r["id"]})
@@ -462,7 +474,18 @@ def mutate(db, g, domain, id, act, p, method):
             if any(r["node"] != "completed" for r in g["runs"]):
                 fail("OPEN_RUN", 409)
             if g.get("active_plan_id"):
+                if "base_task_states" in row and (
+                    row["parent_id"] != g["active_plan_id"]
+                    or row["base_task_states"]
+                    != {t["id"]: t["status"] for t in active(g)["tasks"]}
+                ):
+                    fail("STALE_PLAN", 409)
                 active(g)["status"] = "superseded"
+            else:
+                event(g, "goal.confirmed", g["id"])
+            for field in ("objective", "deadline"):
+                if field in row:
+                    g[field] = row[field]
             row["status"] = "active"
             g.update(
                 active_plan_id=id,
@@ -473,8 +496,27 @@ def mutate(db, g, domain, id, act, p, method):
         else:
             row["status"] = "rejected"
         return row
+    if domain == "schedules" and act == "runs":
+        feature("reviews")
+        scheduled = find(g["schedules"], id)
+        if scheduled["paused"] or scheduled["revision"] != p.get("due_revision"):
+            fail("STALE_REVIEW", 409)
+        if any(
+            r.get("schedule_id") == id and r["node"] != "completed" for r in g["runs"]
+        ):
+            fail("REVIEW_ALREADY_OPEN", 409)
+        run = start(g, scheduled["task_id"], {}, review_schedule=scheduled)
+        if run["node"] == "teach":
+            return run_action(
+                db, g, run, {"action": "assess", "wait_id": run["wait_id"]}
+            )
+        return run
     if domain == "tasks" and act == "runs":
         return start(g, id, p)
+    if domain == "runs" and act == "propose-question":
+        return propose_question(
+            g, find(g["runs"], id), p.get("message_index"), p.get("task_id")
+        )
     if (domain, act) in (("attempts", "submit"), ("runs", "actions")):
         if domain == "attempts":
             a = find(g["attempts"], id)
@@ -575,6 +617,7 @@ def mutate(db, g, domain, id, act, p, method):
             now(),
         )
         g["documents"].remove(find(g["documents"], id))
+        integration.forget_reference(db, g, id, "document")
         db.sql(
             "DELETE FROM job WHERE goal_id=? AND kind='index' AND payload LIKE ?",
             g["id"],
@@ -669,10 +712,7 @@ def command(
                 fail("IDEMPOTENCY_CONFLICT", 409)
             return json.loads(old[1])
         if path == "account" and req.method == "DELETE":
-            for (raw,) in db.sql(
-                "SELECT data FROM goal WHERE owner=?", owner
-            ).fetchall():
-                integration.revoke(db, json.loads(raw), "data.deleted")
+            integration.forget_account(db, owner)
             db.sql(
                 "INSERT INTO deleted_scope VALUES(?,?,?) ON CONFLICT DO NOTHING",
                 owner,

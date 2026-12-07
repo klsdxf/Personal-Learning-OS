@@ -125,6 +125,11 @@ def schedule(g, a):
     s = next(
         (s for s in g["schedules"] if s["key"] == key and s["level"] == level), None
     )
+    run = find(g["runs"], a["run_id"])
+    if run.get("schedule_id") and (
+        not s or run["schedule_id"] != s["id"] or run["due_revision"] != s["revision"]
+    ):
+        return
     if s is None:
         if a["result"]["demonstrated"]:
             g["schedules"].append(
@@ -172,10 +177,25 @@ def schedule(g, a):
 
 def analytics(g):
     feature("analytics")
-    rows = [a for a in g["attempts"] if "result" in a]
+    graded = [a for a in g["attempts"] if "result" in a]
+    rows = [a for a in graded if a.get("assessment_kind", "task") == "task"]
     groups = {}
-    for a in rows:
+    weeks = {}
+    seen = set()
+    observed = set()
+    for a in sorted(rows, key=lambda item: item["submitted_at"]):
         r = a["result"]
+        skill = (task_for(g, a["task_id"])["key"], r["level"])
+        observed.add(skill)
+        day = datetime.fromisoformat(a["submitted_at"]).astimezone(timezone.utc).date()
+        monday = (day - timedelta(days=day.weekday())).isoformat()
+        week = weeks.setdefault(
+            monday, {"attempt_ids": [], "first_independent_attempt_ids": []}
+        )
+        week["attempt_ids"].append(a["id"])
+        if r["demonstrated"] and skill not in seen:
+            seen.add(skill)
+            week["first_independent_attempt_ids"].append(a["id"])
         name = r["level"] + "/" + r["rubric_revision"]
         group = groups.setdefault(
             name,
@@ -200,10 +220,20 @@ def analytics(g):
         else set()
     )
     return {
-        "metric_version": "1",
+        "metric_version": "2",
+        "weeks": weeks,
+        "evidence_completeness": {
+            "complete": sum(
+                a["result"]["status"] != "insufficient_evidence" for a in rows
+            ),
+            "submitted": len(rows),
+        },
         "groups": groups,
         "sample": len(rows),
-        "retests": len(rows) - len({a["task_id"] for a in rows}),
+        "review_attempt_ids": [
+            a["id"] for a in graded if a.get("assessment_kind") == "review"
+        ],
+        "retests": len(rows) - len(observed),
         "coverage": {
             "demonstrated": len(demonstrated_skills(g) & planned),
             "planned": len(planned),

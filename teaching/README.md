@@ -41,7 +41,7 @@ python -m uvicorn teaching.api:app --host 127.0.0.1 --port 8000
 
 `TEACHING_FEATURES` 为逗号分隔的模块名称。默认启用 `documents,concepts,reviews,strategies,analytics`。设置为空字符串运行纯 P0。已有报告可继续读取。
 
-启用 `executions` 时，在受信任的隔离执行主机上准备包含 Python 的 Linux 镜像、可访问同一数据库的教学代码和 Docker CLI。配置 `EXECUTION_IMAGE` 为本机已有镜像的完整 `仓库@sha256:摘要`，将相同的 `DATABASE_URL` 和包含 `executions` 的开关传给 API 与执行 worker，再运行 `python -m teaching.execution`。容器逐用例创建，无网、无卷挂载，以非特权 UID 运行，根文件系统只读，限制 CPU、内存、进程数、临时文件、输出和时间。开发套件测试版本为 `routing-1`。操作系统或 Docker 环境故障记为可重试环境错误。
+启用 `executions` 时，在受信任的隔离执行主机上准备包含 Python 的 Linux 镜像、可访问同一数据库的教学代码和 Docker CLI。配置 `EXECUTION_IMAGE` 为本机已有镜像的完整 `仓库@sha256:摘要`，将相同的 `DATABASE_URL` 和包含 `executions` 的开关传给 API 与执行 worker，再运行 `python -m teaching.execution`。容器逐用例创建，无网、无卷挂载，以非特权 UID 运行，根文件系统只读，限制 CPU、内存、进程数、临时文件、输出和时间。工作台使用 `routing-2`。队列在提交时冻结用例及修订，环境错误重试沿用同一快照。升级前的 `routing-1` 排队记录按原有三个用例执行。操作系统或 Docker 环境故障记为可重试环境错误。
 
 ## 教学侧集成 v1
 

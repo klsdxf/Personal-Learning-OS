@@ -2,6 +2,7 @@ import React, { FormEvent, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 import { Advanced } from "./Advanced";
+import { PlanEdit } from "./PlanEdit";
 
 type Row = Record<string, any>;
 const labels: Record<string, string> = {
@@ -31,7 +32,8 @@ const labels: Record<string, string> = {
   skip: "跳过",
   end: "结束本轮",
   relearn: "返回教学",
-  case_failed:"案例未通过审核，请换题或跳过",teach: "学习案例",
+  case_failed: "案例未通过审核，请换题或跳过",
+  teach: "学习案例",
   report: "验收报告",
   pending: "待学习",
   ended: "已结束",
@@ -353,7 +355,11 @@ function App() {
                         )
                       ) : g.status === "archived" ||
                         g.status === "completed" ? (
-                        <p>{name(g.status)}，可在档案查看学习记录。{g.unmet?.length>0&&"尚未独立通过："+g.unmet.join("、")}</p>
+                        <p>
+                          {name(g.status)}，可在档案查看学习记录。
+                          {g.unmet?.length > 0 &&
+                            "尚未独立通过：" + g.unmet.join("、")}
+                        </p>
                       ) : (
                         <>
                           {!g.profile_id && (
@@ -375,7 +381,20 @@ function App() {
                                     初步达标标准（可留空）
                                     <input name="standard" />
                                   </label>
-                                  <label>验收层级<select name="target_level" defaultValue="L3"><option value="L1">L1 辨认</option><option value="L2">L2 自述原理</option><option value="L3">L3 独立应用</option><option value="L4">L4 陌生场景迁移</option></select></label>
+                                  <label>
+                                    验收层级
+                                    <select
+                                      name="target_level"
+                                      defaultValue="L3"
+                                    >
+                                      <option value="L1">L1 辨认</option>
+                                      <option value="L2">L2 自述原理</option>
+                                      <option value="L3">L3 独立应用</option>
+                                      <option value="L4">
+                                        L4 陌生场景迁移
+                                      </option>
+                                    </select>
+                                  </label>
                                 </>,
                                 "生成画像草案",
                               )}
@@ -441,6 +460,37 @@ function App() {
                           {pending && (
                             <>
                               <h2>路线待确认</h2>
+                              {pending.base_task_states &&
+                                pending.diff.map((c: Row, i: number) => {
+                                  const fields: Record<string, string> = {
+                                    objective: "学习目标",
+                                    deadline: "关键期限",
+                                    level: "验收层级",
+                                    required: "必修",
+                                    depends_on: "先修任务",
+                                  };
+                                  const value = (x: any) =>
+                                    Array.isArray(x)
+                                      ? x
+                                          .map(
+                                            (id) =>
+                                              plan.tasks.find(
+                                                (t: Row) => t.id === id,
+                                              )?.title,
+                                          )
+                                          .join("、") || "无"
+                                      : typeof x === "boolean"
+                                        ? x
+                                          ? "是"
+                                          : "否"
+                                        : x || "未设置";
+                                  return (
+                                    <p key={i}>
+                                      {c.task} {fields[c.field]} ·{" "}
+                                      {value(c.from)} → {value(c.to)}
+                                    </p>
+                                  );
+                                })}
                               <p>{pending.assumptions.join(" · ")}</p>
                               {pending.tasks.map((t: Row) => (
                                 <article key={t.id}>
@@ -465,6 +515,21 @@ function App() {
                           {plan && !run && (
                             <>
                               <h2>当前路线</h2>
+                              <PlanEdit
+                                key={plan.id}
+                                tasks={plan.tasks}
+                                objective={g.objective}
+                                deadline={g.deadline}
+                                busy={busy}
+                                submit={(data) =>
+                                  perform(() =>
+                                    cmd("goals/" + g.id + "/plans", {
+                                      ...data,
+                                      base_plan: plan.id,
+                                    }),
+                                  )
+                                }
+                              />
                               {plan.tasks.map((t: Row) => (
                                 <article key={t.id}>
                                   <small>
@@ -492,6 +557,13 @@ function App() {
                           {run && (
                             <>
                               <h2>{name(run.node)}</h2>
+                              {plan?.tasks
+                                .find((t: Row) => t.id === run.task_id)
+                                ?.questions?.map((q: Row) => (
+                                  <p key={q.run_id + "-" + q.message_index}>
+                                    本轮待讨论 · {q.text}
+                                  </p>
+                                ))}
                               {run.node === "teach" && (
                                 <>
                                   <p>{strategies[g.strategy]}</p>
@@ -567,7 +639,9 @@ function App() {
                                   (d) => action("submit", d),
                                   <>
                                     <label>
-                                      {attempt.question.rubric.level==="L3"?"三个分支标签":attempt.question.instruction}
+                                      {attempt.question.rubric.level === "L3"
+                                        ? "三个分支标签"
+                                        : attempt.question.instruction}
                                       <input name="answer" required />
                                     </label>
                                     <label>
@@ -650,9 +724,50 @@ function App() {
                           ))}
                         </article>
                       ))}
+                      {plan &&
+                        g.runs.flatMap((r: Row) =>
+                          r.messages.flatMap((m: Row, index: number) =>
+                            m.kind === "ask" &&
+                            m.text &&
+                            plan.tasks.some(
+                              (t: Row) => t.status === "pending",
+                            ) ? (
+                              <details key={r.id + "-" + index}>
+                                <summary>{m.text}</summary>
+                                {form(
+                                  (d) =>
+                                    cmd("runs/" + r.id + "/propose-question", {
+                                      expected_version: r.version,
+                                      message_index: index,
+                                      task_id: d.task_id,
+                                    }),
+                                  <label>
+                                    待讨论的任务
+                                    <select name="task_id">
+                                      {plan.tasks
+                                        .filter(
+                                          (t: Row) => t.status === "pending",
+                                        )
+                                        .map((t: Row) => (
+                                          <option key={t.id} value={t.id}>
+                                            {t.title}
+                                          </option>
+                                        ))}
+                                    </select>
+                                  </label>,
+                                  "提议纳入路线",
+                                )}
+                              </details>
+                            ) : (
+                              []
+                            ),
+                          ),
+                        )}
                       {g.adjustments.map((a: Row) => (
                         <article key={a.id}>
-                          预计投入 {a.from} → {a.to} 分钟{" "}
+                          {a.field === "questions"
+                            ? "纳入路线的问题 · " + a.to[a.to.length - 1].text
+                            : `预计投入 ${a.from} → ${a.to} 分钟`}{" "}
                           {a.status === "pending_confirmation"
                             ? ["accept", "reject"].map((d, i) =>
                                 button(["接受调整", "拒绝调整"][i], () =>
@@ -873,6 +988,20 @@ function App() {
                                 />,
                                 "改期",
                               )}
+                              {!s.paused &&
+                                g.status === "active" &&
+                                (!run || run.node === "paused") &&
+                                button("开始复习", async () => {
+                                  await cmd("schedules/" + s.id + "/runs", {
+                                    due_revision: s.revision,
+                                  });
+                                  T("工作台");
+                                })}
+                              {run && run.node !== "paused" && (
+                                <small>
+                                  请先暂停或结束当前任务，再开始复习。
+                                </small>
+                              )}
                               {button(s.paused ? "恢复排程" : "暂停排程", () =>
                                 cmd(
                                   "schedules/" + s.id,
@@ -909,6 +1038,34 @@ function App() {
                                   </p>
                                 ),
                               )}
+                              <p>
+                                证据完整{" "}
+                                {metrics.evidence_completeness.complete} /{" "}
+                                {metrics.evidence_completeness.submitted} ·
+                                延迟复验保留 {metrics.retention.retained} /{" "}
+                                {metrics.retention.tested}
+                              </p>
+                              {Object.entries(metrics.weeks).map(
+                                ([week, data]: [string, any]) => (
+                                  <details key={week}>
+                                    <summary>
+                                      {week} 当周首次独立通过{" "}
+                                      {
+                                        data.first_independent_attempt_ids
+                                          .length
+                                      }{" "}
+                                      项
+                                    </summary>
+                                    {g.attempts
+                                      .filter((a: Row) =>
+                                        data.first_independent_attempt_ids.includes(
+                                          a.id,
+                                        ),
+                                      )
+                                      .map(report)}
+                                  </details>
+                                ),
+                              )}
                             </article>
                           )}
                         </>
@@ -918,6 +1075,15 @@ function App() {
                   {tab === "设置" && (
                     <>
                       <h2>目标与账户</h2>
+                      {button(
+                        g.timing_authorization?.enabled
+                          ? "取消时长微调授权"
+                          : "允许未开始的任务每次延长 5 分钟",
+                        () =>
+                          cmd("goals/" + g.id + "/timing-authorization", {
+                            enabled: !g.timing_authorization?.enabled,
+                          }),
+                      )}
                       {button(
                         g.memory_enabled === false
                           ? "开启学习记忆"

@@ -22,6 +22,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS delegation(id TEXT PRIMARY KEY, owner TEXT, goal_id TEXT, consumer TEXT, scope TEXT, code TEXT UNIQUE, refresh TEXT UNIQUE, expires BIGINT, active INTEGER);
 CREATE INDEX IF NOT EXISTS delegation_goal ON delegation(owner,goal_id,active);
 CREATE TABLE IF NOT EXISTS stream(consumer TEXT PRIMARY KEY, head BIGINT, ack BIGINT);
+CREATE TABLE IF NOT EXISTS user_control(owner TEXT PRIMARY KEY, version BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS delivery(consumer TEXT, seq BIGINT, grant_id TEXT, control INTEGER, body TEXT, PRIMARY KEY(consumer,seq));
 CREATE TABLE IF NOT EXISTS intent_receipt(grant_id TEXT, key TEXT, fingerprint TEXT, result TEXT, PRIMARY KEY(grant_id,key));
 """
@@ -191,7 +192,7 @@ EVENTS = {
 }
 
 
-def emit(db, g, kind, ref, grant, control=False):
+def emit(db, g, kind, ref, grant, control=False, scope="goal"):
     db.sql("INSERT INTO stream VALUES(?,0,0) ON CONFLICT DO NOTHING", CLIENT)
     seq = db.sql(
         "UPDATE stream SET head=head+1 WHERE consumer=? RETURNING head", CLIENT
@@ -209,7 +210,7 @@ def emit(db, g, kind, ref, grant, control=False):
         "grant_id": grant,
     }
     if control:
-        body["scope"] = "goal"
+        body["scope"] = scope
     db.sql(
         "INSERT INTO delivery VALUES(?,?,?,?,?)",
         CLIENT,
@@ -235,7 +236,8 @@ def distribute(db, g, start):
 
 def revoke(db, g, kind, grant=None):
     rows = db.sql(
-        "SELECT id FROM delegation WHERE owner=? AND goal_id=? AND active=1",
+        "SELECT id FROM delegation WHERE owner=? AND goal_id=?"
+        + ("" if kind == "data.deleted" else " AND active=1"),
         g["owner"],
         g["id"],
     ).fetchall()
@@ -246,6 +248,36 @@ def revoke(db, g, kind, grant=None):
         db.sql("DELETE FROM intent_receipt WHERE grant_id=?", id)
         db.sql("UPDATE delegation SET active=0,code=NULL,refresh=NULL WHERE id=?", id)
         emit(db, g, kind, g["id"], id, True)
+
+
+def forget_account(db, owner):
+    grants = db.sql("SELECT id FROM delegation WHERE owner=?", owner).fetchall()
+    if not grants:
+        return
+    version = db.sql(
+        "INSERT INTO user_control VALUES(?,1) ON CONFLICT(owner) DO UPDATE SET version=user_control.version+1 RETURNING version",
+        owner,
+    ).fetchone()[0]
+    for (grant,) in grants:
+        db.sql("DELETE FROM delivery WHERE grant_id=? AND control=0", grant)
+        db.sql("DELETE FROM intent_receipt WHERE grant_id=?", grant)
+        emit(
+            db,
+            {"id": None, "owner": owner, "version": version},
+            "data.deleted",
+            None,
+            grant,
+            True,
+            "account",
+        )
+    db.sql("DELETE FROM delegation WHERE owner=?", owner)
+
+
+def forget_reference(db, g, ref, scope):
+    for (grant,) in db.sql(
+        "SELECT id FROM delegation WHERE owner=? AND goal_id=?", g["owner"], g["id"]
+    ).fetchall():
+        emit(db, g, "data.deleted", ref, grant, True, scope)
 
 
 def service(req):

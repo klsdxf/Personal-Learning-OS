@@ -328,6 +328,23 @@ class Workflow(unittest.TestCase):
             "/integration/v1/events", headers={"Authorization": "Bearer " + "e" * 32}
         ).json()
         self.assertIn("consent.revoked", [e["event_type"] for e in events["events"]])
+        self.call("account", {}, method="DELETE")
+        events = self.client.get(
+            "/integration/v1/events",
+            params={"cursor": events["next_cursor"]},
+            headers={"Authorization": "Bearer " + "e" * 32},
+        ).json()["events"]
+        self.assertEqual(len(events), 1)
+        control = events[0]
+        self.assertEqual(
+            (
+                control["event_type"],
+                control["scope"],
+                control["goal_id"],
+                control["grant_id"],
+            ),
+            ("data.deleted", "account", None, grant["grant_id"]),
+        )
 
     def test_plan_refusal_adjustment_undo_and_appeal(self):
         draft = self.route()
@@ -420,6 +437,55 @@ class Workflow(unittest.TestCase):
         )
         stats = self.client.get("/api/v1/" + self.path("analytics")).json()
         self.assertEqual(len(stats["groups"]), 4)
+        before = self.state()
+        old = next(s for s in before["schedules"] if s["level"] == "L1")
+        path = "schedules/" + old["id"] + "/runs"
+        self.write(path, {"due_revision": old["revision"] - 1}, status=409)
+        run = self.write(path, {"due_revision": old["revision"]})
+        q = self.state()["attempts"][-1]["question"]
+        self.assertEqual(q["rubric"]["level"], "L1")
+        run = self.action(
+            run, "submit", {"answer": " ".join(course.expected_answers(q))}
+        )
+        self.action(run, "end")
+        self.assertEqual(before["plans"], self.state()["plans"])
+        stats = self.client.get("/api/v1/" + self.path("analytics")).json()
+        self.assertEqual(stats["sample"], 4)
+        self.assertEqual(len(stats["review_attempt_ids"]), 1)
+
+    def test_major_changes_require_confirmation(self):
+        run = self.run_task()
+        self.action(run, "end")
+        plan = self.state()["plans"][-1]
+        first, second = plan["tasks"]
+        path = self.path("plans")
+        edits = {
+            "base_plan": plan["id"],
+            "objective": "处理库存路由",
+            "deadline": "2027-01-01",
+            "tasks": {
+                second["id"]: {"required": False, "level": "L4", "depends_on": []}
+            },
+        }
+        self.write(
+            path,
+            {**edits, "tasks": {first["id"]: {"depends_on": [second["id"]]}}},
+            status=422,
+        )
+        draft = self.write(path, edits)
+        self.assertEqual(self.state()["active_plan_id"], plan["id"])
+        self.write("plans/" + draft["id"] + "/decision", {"decision": "reject"})
+        self.assertNotEqual(self.state()["objective"], edits["objective"])
+        draft = self.write(path, edits)
+        self.write("plans/" + draft["id"] + "/decision", {"decision": "accept"})
+        current = self.state()
+        self.assertEqual(current["objective"], edits["objective"])
+        self.assertEqual(current["deadline"], edits["deadline"])
+        revised = current["plans"][-1]["tasks"][1]
+        self.assertEqual(
+            (revised["required"], revised["rubric"]["level"], revised["depends_on"]),
+            (False, "L4", []),
+        )
 
     def test_rubric_counterexamples(self):
         task = {"key": "branch-1"}
@@ -452,6 +518,81 @@ class Workflow(unittest.TestCase):
         with self.assertRaises(HTTPException):
             course.lesson(task, bad)
         self.assertEqual(len(calls), 3)
+
+    def test_explicit_question_proposal_and_limited_preapproval(self):
+        run = self.action(self.run_task(), "ask", {"text": "边界值为何走高？"})
+        plan = self.state()["plans"][-1]
+        target = plan["tasks"][1]["id"]
+
+        def propose():
+            return self.call(
+                "runs/" + run["id"] + "/propose-question",
+                {
+                    "expected_version": run["version"],
+                    "message_index": 0,
+                    "task_id": target,
+                },
+            )
+
+        rejected = propose()
+        self.write(
+            "adjustments/" + rejected["id"] + "/decision", {"decision": "reject"}
+        )
+        self.assertEqual(self.state()["plans"][-1], plan)
+        suggestion = propose()
+        self.action(run, "end")
+        self.write(
+            "adjustments/" + suggestion["id"] + "/decision", {"decision": "accept"}
+        )
+        self.assertEqual(
+            self.state()["plans"][-1]["tasks"][1]["questions"][0]["text"],
+            "边界值为何走高？",
+        )
+        worker.tick()
+        g = self.state()
+        self.write(self.path("timing-authorization"), {"enabled": True})
+        run = self.write("tasks/" + g["plans"][-1]["tasks"][0]["id"] + "/runs")
+        self.action(run, "skip")
+        worker.tick()
+        change = self.state()["adjustments"][-1]
+        self.assertEqual(change["status"], "accepted")
+        self.assertEqual(
+            change["authorization_id"], self.state()["timing_authorization"]["id"]
+        )
+        self.write("adjustments/" + change["id"] + "/decision", {"decision": "undo"})
+        self.assertEqual(
+            self.state()["plans"][-1]["tasks"][1]["minutes"], change["from"]
+        )
+
+    def test_queued_execution_keeps_tests_across_upgrade_and_retry(self):
+        from teaching import execution
+
+        with patch.dict(os.environ, {"TEACHING_FEATURES": "executions"}):
+            item = self.write(
+                "executions",
+                {
+                    "goal_id": self.id,
+                    "code": "print(0)",
+                    "language": "python",
+                    "test_revision": "routing-2",
+                },
+            )
+            original = execution.SUITES["routing-2"]
+            with (
+                patch.dict(execution.SUITES, {"routing-2": ((999, "高"),)}),
+                patch.object(
+                    execution,
+                    "execute",
+                    side_effect=[{"status": "environment_error"}, {"status": "passed"}],
+                ) as runner,
+            ):
+                execution.tick()
+                self.call("executions/" + item["id"] + "/retry", {})
+                execution.tick()
+                for call in runner.call_args_list:
+                    self.assertEqual(call.args[2], "routing-2")
+                    self.assertEqual([tuple(c) for c in call.args[3]], list(original))
+                self.assertEqual(runner.call_count, 2)
 
 
 if __name__ == "__main__":
