@@ -31,6 +31,7 @@ from .extensions import (
     source_passages,
 )
 from .learning import (
+    MEMORY_SECTIONS,
     active,
     attempt_run,
     adjust,
@@ -39,6 +40,7 @@ from .learning import (
     event,
     find,
     latest_wait,
+    memory_key,
     new_goal,
     profile,
     propose,
@@ -461,6 +463,12 @@ def mutate(db, g, domain, id, act, p, method):
         if act == "memory-settings":
             if type(p.get("enabled")) != bool:
                 fail("INVALID_SETTING")
+            if "category" in p:
+                category = string(p, "category")
+                if category not in MEMORY_SECTIONS:
+                    fail("INVALID_CATEGORY")
+                g.setdefault("memory_categories", {})[category] = p["enabled"]
+                return {"category": category, "enabled": p["enabled"]}
             g["memory_enabled"] = p["enabled"]
             return {"enabled": g["memory_enabled"]}
         if act == "timing-authorization":
@@ -712,7 +720,9 @@ def mutate(db, g, domain, id, act, p, method):
                 "memory",
                 now(),
             )
-            g["suppressed"].append(row["key"])
+            key = memory_key(row)
+            if key not in g.setdefault("suppressed_items", []):
+                g["suppressed_items"].append(key)
             g["memories"].remove(row)
             return {"deleted": id}
         else:

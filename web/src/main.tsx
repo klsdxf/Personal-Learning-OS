@@ -1003,7 +1003,13 @@ function App() {
                       )}
                       {g.memories.map((m: Row) => (
                         <article key={m.id}>
-                          <b>{m.key}</b>
+                          <b>
+                            {m.key} ·{" "}
+                            {m.category === "route_fit"
+                              ? "路线适配"
+                              : "学生表现"}
+                            （{m.corrected ? "用户更正" : m.basis || "事实"}）
+                          </b>
                           <p>
                             {m.value} · 来源 {m.source}
                           </p>
@@ -1342,6 +1348,36 @@ function App() {
                           cmd("goals/" + g.id + "/memory-settings", {
                             enabled: g.memory_enabled === false,
                           }),
+                      )}
+                      {g.memory_enabled !== false && (
+                        <fieldset>
+                          <legend>生成及使用的记忆类别</legend>
+                          {Object.entries({
+                            performance: "学生表现（事实）",
+                            route_fit: "路线适配（推断）",
+                          }).map(([category, label]) => (
+                            <label key={category}>
+                              <input
+                                type="checkbox"
+                                disabled={busy}
+                                checked={
+                                  g.memory_categories?.[category] ??
+                                  category === "performance"
+                                }
+                                onChange={(e) => {
+                                  const enabled = e.currentTarget.checked;
+                                  perform(() =>
+                                    cmd("goals/" + g.id + "/memory-settings", {
+                                      category,
+                                      enabled,
+                                    }),
+                                  );
+                                }}
+                              />{" "}
+                              {label}
+                            </label>
+                          ))}
+                        </fieldset>
                       )}
                       <Advanced
                         key={g.id}

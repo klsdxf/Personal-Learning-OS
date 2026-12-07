@@ -545,6 +545,59 @@ class Workflow(unittest.TestCase):
         self.assertEqual(remaining["unavailable"], 1)
         self.assertNotIn("直接标记掌握", json.dumps(self.state(), ensure_ascii=False))
 
+    def test_memory_categories_suppression_and_legacy_preferences(self):
+        r = self.action(self.run_task(), "assess")
+        r = self.action(r, "submit", {"answer": self.answer(r)})
+        self.action(r, "end")
+        worker.tick()
+        g = self.state()
+        by_kind = {m["category"]: m for m in g["memories"]}
+        self.assertEqual(
+            {k: m["basis"] for k, m in by_kind.items()},
+            {"performance": "事实", "route_fit": "推断"},
+        )
+        fact = by_kind["performance"]
+        inference = by_kind["route_fit"]
+        self.write(
+            "memories/" + fact["id"],
+            {"value": "这是我更正后的表现记录", "reason": "核对过原题"},
+            method="PATCH",
+        )
+        self.write(
+            self.path("memory-settings"), {"category": "route_fit", "enabled": False}
+        )
+        again = self.write("tasks/" + r["task_id"] + "/runs")
+        self.assertEqual(again["context"]["memory_ids"], [fact["id"]])
+        self.action(again, "end")
+        worker.tick()
+        g = self.state()
+        self.assertEqual(
+            next(m for m in g["memories"] if m["id"] == inference["id"]), inference
+        )
+        self.write("memories/" + inference["id"], method="DELETE")
+        self.write(
+            self.path("memory-settings"), {"category": "route_fit", "enabled": True}
+        )
+        self.write(self.path("rebuild-memory"))
+        worker.tick()
+        g = self.state()
+        self.assertEqual(
+            [(m["id"], m["value"]) for m in g["memories"]],
+            [(fact["id"], "这是我更正后的表现记录")],
+        )
+        # Old goals used a single performance category and retained a concept-wide deletion choice.
+        from teaching.learning import project_memory
+
+        g.pop("memory_categories")
+        g.pop("suppressed_items")
+        g["memories"] = []
+        project_memory(g, g["reviews"][0])
+        self.assertEqual([m["category"] for m in g["memories"]], ["performance"])
+        g["suppressed"].append(fact["key"])
+        g["memories"] = []
+        project_memory(g, g["reviews"][0])
+        self.assertEqual(g["memories"], [])
+
     def test_integration(self):
         schemas = app.openapi()["components"]["schemas"]
         self.assertIn("mastery_summary", schemas["LearningSummary"]["required"])

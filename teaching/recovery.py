@@ -8,10 +8,15 @@ from pathlib import Path
 
 from .db import init, tx
 from .integration import forget_account, revoke
+from .learning import memory_key
 
 
 def ledger():
     with tx() as db:
+        goals = [
+            (gid, json.loads(raw))
+            for gid, raw in db.sql("SELECT id,data FROM goal ORDER BY id")
+        ]
         return {
             "version": 1,
             "deletions": list(
@@ -25,9 +30,19 @@ def ledger():
                 for r in db.sql("SELECT id FROM delegation WHERE active=0 ORDER BY id")
             ],
             "suppression": [
-                [gid, key]
-                for gid, raw in db.sql("SELECT id,data FROM goal ORDER BY id")
-                for key in json.loads(raw).get("suppressed", [])
+                [gid, key] for gid, g in goals for key in g.get("suppressed", [])
+            ],
+            "memory_controls": [
+                [
+                    gid,
+                    g.get("memory_enabled", True),
+                    g.get("memory_categories", {}),
+                    g.get("suppressed_items", []),
+                ]
+                for gid, g in goals
+                if "memory_enabled" in g
+                or "memory_categories" in g
+                or g.get("suppressed_items")
             ],
         }
 
@@ -101,6 +116,35 @@ def replay(manifest):
                     g["version"] += 1
                     db.save(g)
                     db.sql("DELETE FROM job WHERE owner=? AND kind='export'", row[0])
+        for gid, enabled, categories, suppressed in manifest.get("memory_controls", []):
+            row = db.sql(
+                "SELECT owner FROM goal WHERE id=? AND id NOT IN (SELECT id FROM deleted_scope)",
+                gid,
+            ).fetchone()
+            if not row:
+                continue
+            g = db.goal(row[0], gid)
+            merged = list(g.get("suppressed_items", []))
+            for key in suppressed:
+                if key not in merged:
+                    merged.append(key)
+            remaining = [m for m in g["memories"] if memory_key(m) not in merged]
+            if (
+                g.get("memory_enabled", True),
+                g.get("memory_categories", {}),
+                g.get("suppressed_items", []),
+                g["memories"],
+            ) != (enabled, categories, merged, remaining):
+                g.update(
+                    memory_enabled=enabled,
+                    memory_categories=categories,
+                    suppressed_items=merged,
+                    memories=remaining,
+                    version=g["version"] + 1,
+                )
+                db.save(g)
+                db.sql("DELETE FROM receipt WHERE goal_id=?", gid)
+                db.sql("DELETE FROM job WHERE owner=? AND kind='export'", row[0])
 
 
 def main():

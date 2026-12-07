@@ -11,6 +11,22 @@ from .course import (
 )
 from .db import fail, now, uid
 
+MEMORY_SECTIONS = {"performance": "学生表现", "route_fit": "路线适配"}
+
+
+def memory_key(memory):
+    return [
+        memory.get("category", "performance"),
+        memory["key"],
+        memory.get("level", "L3"),
+    ]
+
+
+def memory_enabled(g, category):
+    return g.get("memory_enabled", True) and g.get("memory_categories", {}).get(
+        category, category == "performance"
+    )
+
 
 def new_goal(owner, objective, constraints):
     return {
@@ -28,6 +44,7 @@ def new_goal(owner, objective, constraints):
         "attempts": [],
         "reviews": [],
         "memories": [],
+        "memory_categories": {"performance": True, "route_fit": True},
         "suppressed": [],
         "adjustments": [],
         "history": [],
@@ -434,7 +451,7 @@ def start(g, task_id, p, review_schedule=None):
             for m in g["memories"]
             if m["key"] == t["concept"]
             and m.get("level", "L3") == t["rubric"]["level"]
-            and g.get("memory_enabled", True)
+            and memory_enabled(g, m.get("category", "performance"))
         ],
         "omitted_count": max(0, len(records) - 4),
         "trim_reason": "保留当前任务及直接先修任务最近四次同层级验收",
@@ -583,21 +600,24 @@ def project_memory(g, row):
     concept, level = task["concept"], task["rubric"]["level"]
     if not g.get("memory_enabled", True) or concept in g["suppressed"]:
         return
-    memory = next(
-        (
-            m
-            for m in g["memories"]
-            if m["key"] == concept and m.get("level", "L3") == level
-        ),
-        None,
-    )
-    if not memory:
-        memory = {"id": uid(), "key": concept, "level": level}
-        g["memories"].append(memory)
-    if not memory.get("corrected"):
-        memory.update(
-            value=row["sections"][0]["text"], source=row["source"], review_id=row["id"]
-        )
+    for category, section_name in MEMORY_SECTIONS.items():
+        key = [category, concept, level]
+        if not memory_enabled(g, category) or key in g.get("suppressed_items", []):
+            continue
+        section = next((s for s in row["sections"] if s["name"] == section_name), None)
+        if section is None:
+            continue
+        memory = next((m for m in g["memories"] if memory_key(m) == key), None)
+        if memory is None:
+            memory = {"id": uid(), "key": concept, "level": level, "category": category}
+            g["memories"].append(memory)
+        if not memory.get("corrected"):
+            memory.update(
+                value=section["text"],
+                basis=section["kind"],
+                source=row["source"],
+                review_id=row["id"],
+            )
     g["memory_watermark"] = row["id"]
 
 

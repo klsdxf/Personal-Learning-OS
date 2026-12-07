@@ -35,6 +35,22 @@ class RecoveryTest(unittest.TestCase):
                     kept["memories"].append(
                         {"id": uid(), "key": "边界", "value": "old inference"}
                     )
+                    kept["memories"].extend(
+                        [
+                            {
+                                "id": uid(),
+                                "key": "区间",
+                                "category": "route_fit",
+                                "value": "old suggestion",
+                            },
+                            {
+                                "id": uid(),
+                                "key": "区间",
+                                "category": "performance",
+                                "value": "durable fact",
+                            },
+                        ]
+                    )
                     for g in (removed, kept, unrelated):
                         db.sql(
                             "INSERT INTO goal VALUES(?,?,1,'{}')", g["id"], g["owner"]
@@ -79,6 +95,8 @@ class RecoveryTest(unittest.TestCase):
                         )
                     db.sql("UPDATE delegation SET active=0 WHERE id=?", grant)
                     kept["suppressed"].append("边界")
+                    kept["suppressed_items"] = [["route_fit", "区间", "L3"]]
+                    kept["memory_categories"]["route_fit"] = False
                     db.save(kept)
                 manifest = ledger()
             with patch.dict(
@@ -93,9 +111,11 @@ class RecoveryTest(unittest.TestCase):
                         ).fetchone()
                     )
                     restored = db.goal(owner, kept["id"])
+                    self.assertEqual(restored["documents"], [])
                     self.assertEqual(
-                        (restored["documents"], restored["memories"]), ([], [])
+                        [m["value"] for m in restored["memories"]], ["durable fact"]
                     )
+                    self.assertFalse(restored["memory_categories"]["route_fit"])
                     self.assertEqual(restored["suppressed"], ["边界"])
                     self.assertEqual(
                         db.sql("SELECT count(*) FROM source_citation").fetchone()[0], 0
