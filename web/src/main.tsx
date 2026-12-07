@@ -587,7 +587,13 @@ function App() {
                               ))}
                             </>
                           )}
-                          {run && (
+                          {run?.recovery_required &&
+                            button("从最近检查点恢复", () =>
+                              cmd("runs/" + run.id + "/recover", {
+                                expected_version: run.version,
+                              }),
+                            )}
+                          {run && !run.recovery_required && (
                             <>
                               <h2 id={"learning-" + run.task_id} tabIndex={-1}>
                                 {name(run.node)}

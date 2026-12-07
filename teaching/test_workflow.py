@@ -171,6 +171,58 @@ class Workflow(unittest.TestCase):
             self.client.get("/api/v1/attempts/" + r["attempt_id"]).status_code, 404
         )
 
+    def test_checkpoint_repair_keeps_original_answer_and_wait_owner(self):
+        import json
+
+        run = self.action(self.run_task(), "assess")
+        attempt_id = run["attempt_id"]
+
+        def damage_wait(r):
+            with tx(True) as db:
+                body = db.sql(
+                    "SELECT body FROM learning_run WHERE id=?", r["id"]
+                ).fetchone()[0]
+                broken = json.loads(body)
+                broken["wait_id"] = "lost"
+                db.sql(
+                    "UPDATE learning_run SET body=? WHERE id=?",
+                    json.dumps(broken),
+                    r["id"],
+                )
+
+        damage_wait(run)
+        self.assertTrue(self.state()["runs"][-1]["recovery_required"])
+        path = "runs/" + run["id"] + "/recover"
+        replacement = self.call(
+            path, {"expected_version": run["version"]}, key="restore"
+        )
+        self.assertEqual(
+            self.call(path, {"expected_version": run["version"]}, key="restore"),
+            replacement,
+        )
+        self.assertEqual(replacement["recovered_checkpoint_id"], run["wait_id"])
+        self.assertEqual(replacement["attempt_id"], attempt_id)
+        self.assertNotEqual(replacement["wait_id"], run["wait_id"])
+        self.assertEqual(self.state()["runs"][0]["replaced_by"], replacement["id"])
+        submitted = self.write(
+            "attempts/" + attempt_id + "/submit",
+            {"wait_id": replacement["wait_id"], "answer": self.answer(replacement)},
+        )
+        report = self.state()["attempts"][0]["result"]
+        damage_wait(submitted)
+        recovered = self.call(
+            "runs/" + submitted["id"] + "/recover",
+            {"expected_version": submitted["version"]},
+        )
+        self.assertEqual(
+            (recovered["node"], recovered["attempt_id"]), ("report", attempt_id)
+        )
+        self.action(recovered, "end")
+        worker.tick()
+        state = self.state()
+        self.assertEqual([a["result"] for a in state["attempts"]], [report])
+        self.assertEqual([r["source"] for r in state["reviews"]], [attempt_id])
+
     def test_self_report_and_checkpoint_stream(self):
         r = self.action(self.run_task(), "assess")
         r = self.action(r, "clarify")

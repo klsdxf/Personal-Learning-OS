@@ -73,6 +73,9 @@ def migrate(db):
             version INTEGER NOT NULL,node TEXT NOT NULL,created TEXT NOT NULL,
             FOREIGN KEY(owner,goal_id) REFERENCES goal(owner,id) ON DELETE CASCADE)""")
     db.sql(
+        "CREATE INDEX IF NOT EXISTS checkpoint_latest ON checkpoint(owner,goal_id,run_id,version)"
+    )
+    db.sql(
         "CREATE TABLE IF NOT EXISTS teaching_migration(version INTEGER PRIMARY KEY,applied TEXT NOT NULL)"
     )
     if not db.sql("SELECT 1 FROM teaching_migration WHERE version=1").fetchone():

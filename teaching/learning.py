@@ -217,6 +217,95 @@ def wait(run, node):
     )
 
 
+def latest_wait(db, g, run):
+    return db.sql(
+        "SELECT wait_id,version,node FROM checkpoint WHERE owner=? AND goal_id=? AND run_id=? ORDER BY version DESC LIMIT 1",
+        g["owner"],
+        g["id"],
+        run["id"],
+    ).fetchone()
+
+
+def valid_wait(run, checkpoint):
+    return bool(
+        checkpoint
+        and tuple(checkpoint)
+        == (run.get("wait_id"), run.get("version"), run.get("node"))
+        and run.get("node") in ACTIONS
+        and run.get("next_actions") == ACTIONS[run["node"]]
+    )
+
+
+def attempt_run(g, attempt):
+    run = find(g["runs"], attempt["run_id"])
+    while run.get("replaced_by"):
+        run = find(g["runs"], run["replaced_by"])
+    return run
+
+
+def recover_run(db, g, old):
+    checkpoint = latest_wait(db, g, old)
+    if (
+        valid_wait(old, checkpoint)
+        or old.get("replaced_by")
+        or g["status"] != "active"
+        or old["plan_id"] != g.get("active_plan_id")
+    ):
+        fail("RECOVERY_UNAVAILABLE", 409)
+    checkpoints = db.sql(
+        "SELECT wait_id,version,node FROM checkpoint WHERE owner=? AND goal_id=? AND run_id=? ORDER BY version DESC",
+        g["owner"],
+        g["id"],
+        old["id"],
+    ).fetchall()
+    source = next((cp for cp in checkpoints if cp[2] in ACTIONS), None)
+    if not source or source[2] == "completed":
+        fail("NO_RECOVERABLE_WAIT", 409)
+    origins = [*old.get("prior_run_ids", []), old["id"]]
+    attempt = next(
+        (
+            a
+            for a in reversed(g["attempts"])
+            if a["run_id"] in origins and a["task_id"] == old["task_id"]
+        ),
+        None,
+    )
+    node = source[2]
+    resumed_node = (
+        next(
+            (
+                cp[2]
+                for cp in checkpoints
+                if cp[2] in ("teach", "assess", "report", "case_failed")
+            ),
+            None,
+        )
+        if node == "paused"
+        else node
+    )
+    if resumed_node in ("assess", "report"):
+        if not attempt or attempt["status"] not in ("graded", "awaiting_answer"):
+            fail("NO_RECOVERABLE_ATTEMPT", 409)
+        resumed_node = "report" if "result" in attempt else "assess"
+    if resumed_node is None:
+        fail("NO_RECOVERABLE_WAIT", 409)
+    replacement = deepcopy(old)
+    replacement.update(
+        id=uid(), version=0, prior_run_ids=origins, recovered_checkpoint_id=source[0]
+    )
+    if attempt:
+        replacement["attempt_id"] = attempt["id"]
+    if node == "paused":
+        replacement["resume_node"] = resumed_node
+    wait(replacement, "paused" if node == "paused" else resumed_node)
+    old["version"] = max(old["version"], source[1])
+    old["replaced_by"] = replacement["id"]
+    old["interrupted_node"] = old.get("node")
+    wait(old, "completed")
+    g["runs"].append(replacement)
+    return replacement
+
+
 def adjust(g, row, choice):
     prior = active(g)
     if choice == "reject" and row["status"] == "pending_confirmation":
@@ -444,6 +533,8 @@ def run_action(db, g, r, p):
             t["status"] = "in_progress"
     elif action == "submit":
         a = find(g["attempts"], r["attempt_id"])
+        if a["status"] != "awaiting_answer" or "result" in a:
+            fail("ATTEMPT_CLOSED", 409)
         answer = string(data, "answer")
         external = string(data, "external_help", False)
         a.update(
@@ -497,7 +588,8 @@ def review(g, run_id):
     r = find(g["runs"], run_id)
     if any(x["run_id"] == run_id for x in g["reviews"]):
         return
-    attempts = [a for a in g["attempts"] if a["run_id"] == run_id and "result" in a]
+    sources = {*r.get("prior_run_ids", []), run_id}
+    attempts = [a for a in g["attempts"] if a["run_id"] in sources and "result" in a]
     result = attempts[-1]["result"] if attempts else {}
     source = result.get("attempt_id", run_id)
     row = {

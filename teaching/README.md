@@ -55,10 +55,12 @@ python -m uvicorn teaching.api:app --host 127.0.0.1 --port 8000
 
 ```powershell
 python -m pip install httpx
-python -m unittest teaching.test_workflow -v
+python -m unittest teaching.test_course_cases teaching.test_workflow -v
 ```
 
 指定 `TEACHING_TEST_DATABASE_URL` 后，每个用例在临时 PostgreSQL schema 中运行。指定 `TEACHING_TEST_IMAGE` 后，增加真实 Docker 执行队列用例。浏览器验收先构建 web，安装 Playwright 和 Chromium 或本机 Edge，再设置 `TEACHING_BROWSER_TEST=1`、可选 `TEACHING_BROWSER_CHANNEL=msedge`，运行 `python -m unittest teaching.test_browser -v`。浏览器用例使用一次性数据库，检查桌面提交后通过移动尺寸的另一会话登录，读回同一报告。
+
+固定评分样例覆盖四个层级、两类条件和四种作答情形，共 32 组。参考输出直接写入样例。浏览器用例还验证第二项任务可以打开先修任务的原始验收报告。工作台发现等待点与数据库检查点不一致时，可以从最近有效检查点创建关联会话。恢复后沿用原题和辅助记录，已评分的作答直接回到原报告。
 
 资料解析在独立子进程运行，单次限时 25 秒。解析期间可取消或删除资料。worker 中断后，其他 worker 可在 60 秒租约到期后接手。通过工作台的「重试解析」可重新执行失败任务。
 

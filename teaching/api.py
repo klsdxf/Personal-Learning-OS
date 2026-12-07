@@ -20,20 +20,24 @@ from .db import digest, fail, init, now, tx, uid
 from .extensions import STRATEGIES, analytics, edge, enabled, feature, schedule, search
 from .learning import (
     active,
+    attempt_run,
     adjust,
     decision,
     demonstrated_skills,
     event,
     find,
+    latest_wait,
     new_goal,
     profile,
     propose,
     propose_question,
+    recover_run,
     revise,
     run_action,
     start,
     string,
     task_for,
+    valid_wait,
 )
 
 
@@ -271,6 +275,11 @@ def read(
         g = owned(db, owner, domain, id)
         if domain == "goals":
             if not view:
+                for run in g["runs"]:
+                    if run.get("node") != "completed" and not valid_wait(
+                        run, latest_wait(db, g, run)
+                    ):
+                        run["recovery_required"] = True
                 return g
             if view == "grants":
                 return [
@@ -513,6 +522,8 @@ def mutate(db, g, domain, id, act, p, method):
         return run
     if domain == "tasks" and act == "runs":
         return start(g, id, p)
+    if domain == "runs" and act == "recover":
+        return recover_run(db, g, find(g["runs"], id))
     if domain == "runs" and act == "propose-question":
         return propose_question(
             g, find(g["runs"], id), p.get("message_index"), p.get("task_id")
@@ -520,28 +531,29 @@ def mutate(db, g, domain, id, act, p, method):
     if (domain, act) in (("attempts", "submit"), ("runs", "actions")):
         if domain == "attempts":
             a = find(g["attempts"], id)
-            r = find(g["runs"], a["run_id"])
+            r = attempt_run(g, a)
             if r.get("attempt_id") != id:
                 fail("STALE_ATTEMPT", 409)
             p = {"action": "submit", "payload": p, "wait_id": p.get("wait_id")}
         else:
             r = find(g["runs"], id)
+        if not valid_wait(r, latest_wait(db, g, r)):
+            fail("RECOVERY_REQUIRED", 409)
         result = run_action(db, g, r, p)
         if p.get("action") == "submit":
             schedule(g, find(g["attempts"], r["attempt_id"]))
         return result
     if domain == "runs" and act == "heartbeat":
         r = find(g["runs"], id)
+        if not valid_wait(r, latest_wait(db, g, r)):
+            fail("RECOVERY_REQUIRED", 409)
         if g["status"] != "active" or r["node"] in ("paused", "completed"):
             fail("INACTIVE_RUN", 409)
         r["heartbeat_at"] = now()
         return {"node": r["node"], "heartbeat_at": r["heartbeat_at"]}
     if domain == "attempts" and act == "attachments":
         a = find(g["attempts"], id)
-        if (
-            a["status"] != "awaiting_answer"
-            or find(g["runs"], a["run_id"])["node"] != "assess"
-        ):
+        if a["status"] != "awaiting_answer" or attempt_run(g, a)["node"] != "assess":
             fail("ATTEMPT_CLOSED", 409)
         encoded = string(p, "base64", limit=4_000_000)
         try:
