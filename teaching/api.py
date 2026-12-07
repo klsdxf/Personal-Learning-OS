@@ -253,6 +253,9 @@ def goals(req: Request, cursor: str = "", limit: int = 50):
             ],
             "next_cursor": page[-1]["id"] if len(page) < len(data) else None,
             "features": sorted(enabled()),
+            "companion_path": "/companion/"
+            if os.getenv("LEARNING_OS_COMBINED") == "1"
+            else None,
             "strategy_options": STRATEGIES if "strategies" in enabled() else {},
         }
 

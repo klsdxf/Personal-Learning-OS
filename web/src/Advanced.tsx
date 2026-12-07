@@ -80,7 +80,7 @@ export function Advanced({ goal, features, api, reload }: Props) {
       )}
       <article>
         <h3>学习搭子授权</h3>
-        {requested && (
+        {requested && params.get("goal_id") === goal.id && (
           <>
             <p>
               允许搭子读取「{goal.objective}」的学习摘要。请求权限为{" "}
@@ -101,6 +101,15 @@ export function Advanced({ goal, features, api, reload }: Props) {
             >
               授权此目标并返回
             </button>
+            {params.get("redirect_uri") === "/companion/callback" && (
+              <a
+                href={
+                  "/companion/?" + new URLSearchParams({ goal_id: goal.id })
+                }
+              >
+                暂不授权，返回搭子
+              </a>
+            )}
           </>
         )}
         <button

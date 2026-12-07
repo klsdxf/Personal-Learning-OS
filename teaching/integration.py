@@ -88,7 +88,13 @@ def authorize(db, g, p):
         fail("GOAL_MISMATCH")
     callback = os.getenv("COMPANION_CALLBACK", "")
     if (
-        not callback.startswith("https://")
+        not (
+            callback.startswith("https://")
+            or (
+                os.getenv("LEARNING_OS_COMBINED") == "1"
+                and callback == "/companion/callback"
+            )
+        )
         or p.get("redirect_uri") != callback
         or p.get("client_id") != CLIENT
     ):

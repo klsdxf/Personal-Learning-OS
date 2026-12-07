@@ -127,6 +127,7 @@ function App() {
     [hits, H] = useState<Row[]>([]),
     [metrics, M] = useState<Row | null>(null);
   const [strategies, setStrategies] = useState<Record<string, string>>({});
+  const [companionPath, setCompanionPath] = useState<string | null>(null);
   const [preview, setPreview] = useState("");
   useEffect(() => setPreview(""), [g?.id, g?.strategy, tab]);
   const selection = g?.strategy_history.findLast(
@@ -136,10 +137,11 @@ function App() {
     const list = await api("goals");
     G(list.items);
     F(list.features);
+    setCompanionPath(list.companion_path || null);
     setStrategies(list.strategy_options || {});
     L(true);
     if (id) {
-      S(await api("goals/" + id));
+      S(await api("goals/" + encodeURIComponent(id)));
       localStorage.setItem("goal", id);
     } else {
       localStorage.removeItem("goal");
@@ -150,19 +152,18 @@ function App() {
     api("goals")
       .then(async (list) => {
         const params = new URLSearchParams(location.search);
-        const saved =
-          params.get("goal_id") ||
-          params.get("goal") ||
-          localStorage.getItem("goal");
+        const explicitGoal = params.get("goal_id") || params.get("goal");
+        const saved = localStorage.getItem("goal");
         T(
           location.pathname.endsWith("/companion")
             ? "设置"
             : params.get("tab") || "工作台",
         );
         await load(
-          list.items.some((x: Row) => x.id === saved)
-            ? saved || undefined
-            : undefined,
+          explicitGoal ||
+            (list.items.some((x: Row) => x.id === saved)
+              ? saved || undefined
+              : undefined),
         );
       })
       .catch((e) => {
@@ -314,6 +315,16 @@ function App() {
       <header>
         <b>研习室</b>
         <span>Personal Learning OS</span>
+        {logged && companionPath && (
+          <a
+            href={
+              companionPath +
+              (g ? "?" + new URLSearchParams({ goal_id: g.id }) : "")
+            }
+          >
+            学习搭子
+          </a>
+        )}
         {logged &&
           button("退出", async () => {
             await api("auth/logout", "POST", {});
@@ -335,6 +346,16 @@ function App() {
               async (d) => {
                 await api("auth/" + d.mode, "POST", d);
                 const p = new URLSearchParams(location.search);
+                if (p.get("next") === "companion") {
+                  const goal = p.get("goal");
+                  location.assign(
+                    "/companion/" +
+                      (goal
+                        ? "?" + new URLSearchParams({ goal_id: goal })
+                        : ""),
+                  );
+                  return;
+                }
                 await load(p.get("goal_id") || p.get("goal") || undefined);
                 if (location.pathname.endsWith("/companion")) T("设置");
                 else T(p.get("tab") || "工作台");

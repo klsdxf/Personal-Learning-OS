@@ -1,0 +1,41 @@
+services:
+  api:
+    build:
+      target: combined
+    environment: &combined
+      LEARNING_OS_COMBINED: "1"
+      COMPANION_MODE: production
+      COMPANION_DB: /var/lib/learning-companion/companion.db
+      COMPANION_CALLBACK: /companion/callback
+      COMPANION_CLIENT_SECRET: ${COMPANION_CLIENT_SECRET:?set a companion client secret}
+      COMPANION_EVENT_SECRET: ${COMPANION_EVENT_SECRET:?set an event consumer secret}
+      TEACHING_CONSUMER_TOKEN: ${COMPANION_EVENT_SECRET:?set an event consumer secret}
+      TEACHING_TOKEN_SECRET: ${TEACHING_TOKEN_SECRET:?set a teaching signing secret}
+      COMPANION_MODEL_URL:
+      COMPANION_MODEL_KEY:
+      COMPANION_MODEL:
+      VERIFIED_EMAILS:
+      SMTP_HOST:
+      SMTP_FROM:
+    volumes:
+      - companion_data:/var/lib/learning-companion
+  companion-worker:
+    build:
+      context: .
+      dockerfile: teaching/Dockerfile
+      target: combined
+    environment:
+      <<: *combined
+      DATABASE_URL: postgresql://teaching:${POSTGRES_PASSWORD}@db/teaching
+      TEACHING_FEATURES: ${TEACHING_FEATURES-documents,concepts,reviews,strategies,analytics}
+      SMTP_PORT:
+      SMTP_USER:
+      SMTP_PASSWORD:
+    volumes:
+      - companion_data:/var/lib/learning-companion
+    command: ["python","-m","learning_os.worker"]
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  companion_data:

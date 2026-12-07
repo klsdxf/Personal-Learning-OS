@@ -8,4 +8,10 @@
 !teaching/
 !teaching/*.py
 !teaching/requirements.txt
+!companion/
+!companion/*.py
+!companion/requirements.txt
+!companion/web/**
+!learning_os/
+!learning_os/*.py
 
