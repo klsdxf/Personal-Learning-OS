@@ -37,6 +37,31 @@ def project(state):
             if checked["criteria"] == a["result"]["criteria"]
             else "requires_manual_review",
         )
+    elif state["kind"] == "diagnostic_appeal":
+        from .learning import find
+
+        diagnostic = find(
+            state["goal"]["diagnostics"], state["payload"]["diagnostic_id"]
+        )
+        appeal = find(diagnostic["appeals"], state["payload"]["appeal_id"])
+        if diagnostic.get("kind") == "reused_evidence":
+            source = find(state["goal"]["attempts"], diagnostic["source"])
+            passed = bool(
+                source.get("result", {}).get("demonstrated")
+                and source["result"]["level"] == diagnostic.get("level", "L3")
+            )
+        else:
+            passed = diagnostic["answer"].strip() == "高"
+        appeal.update(
+            status="reviewed",
+            reviewed_at=now(),
+            decision="confirmed"
+            if passed == diagnostic["passed"]
+            else "requires_manual_review",
+            explanation="等于 5 时不满足严格小于 5，走高分支。"
+            if not diagnostic.get("source")
+            else "复核原验收的独立性和层级。",
+        )
     elif state["kind"] == "rebuild_memory":
         from .learning import project_memory
 

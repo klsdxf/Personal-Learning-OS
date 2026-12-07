@@ -254,6 +254,27 @@ class Workflow(unittest.TestCase):
         self.write("goals/" + self.id, method="DELETE")
         self.assertEqual(self.client.get(path).status_code, 404)
 
+    def test_diagnostic_evidence_level_and_appeal(self):
+        r = self.action(self.run_task(), "assess")
+        self.action(r, "submit", {"answer": self.answer(r)})
+        reused = self.write(self.path("diagnostics"))
+        self.assertEqual(reused["source"], r["attempt_id"])
+        profile = self.write(self.path("profiles"), {"target_level": "L4"})
+        self.write("profiles/" + profile["id"] + "/decision", {"decision": "accept"})
+        wrong = self.write(self.path("diagnostics"), {"answer": "低"})
+        self.assertFalse(self.write(self.path("diagnostics"))["passed"])
+        self.write(
+            self.path("diagnostic-appeals"),
+            {"diagnostic_id": wrong["id"], "reason": "想核对等号对应的分支"},
+        )
+        worker.tick()
+        reviewed = next(
+            d for d in self.state()["diagnostics"] if d["id"] == wrong["id"]
+        )
+        self.assertFalse(reviewed["passed"])
+        self.assertEqual(reviewed["appeals"][0]["decision"], "confirmed")
+        self.assertIn("严格小于", reviewed["appeals"][0]["explanation"])
+
     def test_concurrent_decision(self):
         p = self.route()
         url = "/api/v1/plans/" + p["id"] + "/decision"

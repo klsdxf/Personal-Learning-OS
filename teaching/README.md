@@ -67,3 +67,5 @@ python -m unittest teaching.test_course_cases teaching.test_workflow -v
 教学服务在 `/openapi.json` 提供摘要、事件和导航的类型定义。工作区包含 `companion` 时，安装 `httpx` 和 `cryptography`，设置 `TEACHING_HTTPS_TEST=1`，再运行 `python -m unittest teaching.test_https -v`。该用例启动两个独立 HTTPS 服务，使用临时证书验证授权、摘要、事件消费、重复投递和撤权。
 
 当前验收覆盖固定课程和本地教学身份链。更换课程或接入外部模型时应重新审核案例及评分锚点。跨系统的生产身份、外部模型预算、生产备份保留周期以及公网多租户沙箱仍需按部署环境验收。
+
+本地 PostgreSQL 读取基线使用一个测试账户、一个目标、12 次验收和 44 条历史事件。通过 ASGI 测试客户端预热 12 次，再以 4 并发对三个入口各读取 60 次。目标列表、目标详情、单次验收的 P95 分别为 34.9、63.1、55.6 毫秒。环境是 Docker Desktop，分配 20 个虚拟 CPU、约 11.6 GiB 内存。该测量含数据库访问，公网链路和多租户负载需另外测量。

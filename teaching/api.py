@@ -399,8 +399,16 @@ def mutate(db, g, domain, id, act, p, method):
             g["timing_authorization"] = authorization
             return authorization
         if act == "diagnostics":
+            level = (
+                find(g["profiles"], g["profile_id"]).get("target_level", "L3")
+                if g.get("profile_id")
+                else "L3"
+            )
             row = {
                 "id": uid(),
+                "level": level,
+                "concept": "单阈值判断",
+                "appeals": [],
                 "answer": string(p, "answer", False),
                 "prompt": "若 x < 5 走低，否则走高。x=5 走哪一支？",
             }
@@ -410,6 +418,7 @@ def mutate(db, g, domain, id, act, p, method):
                     a
                     for a in reversed(g["attempts"])
                     if a.get("result", {}).get("demonstrated")
+                    and a["result"]["level"] == level
                     and task_for(g, a["task_id"])["key"] == "branch-0"
                 ),
                 None,
@@ -417,6 +426,22 @@ def mutate(db, g, domain, id, act, p, method):
             if prior and not row["answer"]:
                 row.update(passed=True, source=prior["id"], kind="reused_evidence")
             g["diagnostics"].append(row)
+            return row
+        if act == "diagnostic-appeals":
+            diagnostic = find(g["diagnostics"], string(p, "diagnostic_id"))
+            row = {
+                "id": uid(),
+                "reason": string(p, "reason"),
+                "original_passed": diagnostic["passed"],
+                "created_at": now(),
+                "status": "open",
+            }
+            diagnostic.setdefault("appeals", []).append(row)
+            row["job_id"] = db.enqueue(
+                g,
+                "diagnostic_appeal",
+                {"diagnostic_id": diagnostic["id"], "appeal_id": row["id"]},
+            )
             return row
         if act == "plans":
             if "base_plan" in p:

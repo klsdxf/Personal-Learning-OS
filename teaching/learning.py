@@ -106,14 +106,12 @@ def decision(row, p):
 def propose(g):
     if not g.get("profile_id"):
         fail("PROFILE_REQUIRED")
+    level = find(g["profiles"], g["profile_id"]).get("target_level", "L3")
+    assessments = [d for d in g["diagnostics"] if d.get("level", "L3") == level]
     assumptions = (
-        []
-        if g["diagnostics"] and g["diagnostics"][-1]["passed"]
-        else ["单阈值判断尚待验证"]
+        [] if assessments and assessments[-1]["passed"] else ["单阈值判断尚待验证"]
     )
-    row = plan(
-        g, assumptions, find(g["profiles"], g["profile_id"]).get("target_level", "L3")
-    )
+    row = plan(g, assumptions, level)
     validate_plan(row)
     for prior in g["plans"]:
         if prior["status"] == "pending_confirmation":

@@ -741,6 +741,40 @@ function App() {
                           ))}
                       </details>
                       <h2>验收报告</h2>
+                      {g.diagnostics.length > 0 && (
+                        <details>
+                          <summary>前置诊断与申诉</summary>
+                          {g.diagnostics.map((d: Row) => (
+                            <article key={d.id}>
+                              <p>
+                                {d.prompt} · {d.passed ? "已验证" : "待验证"}
+                              </p>
+                              <p>
+                                {d.answer ||
+                                  (d.source ? "复用了已有证据" : "已跳过")}
+                              </p>
+                              {form(
+                                (data) =>
+                                  cmd("goals/" + g.id + "/diagnostic-appeals", {
+                                    ...data,
+                                    diagnostic_id: d.id,
+                                  }),
+                                <input
+                                  aria-label="诊断申诉理由"
+                                  name="reason"
+                                  required
+                                />,
+                                "提交诊断申诉",
+                              )}
+                              {(d.appeals || []).map((a: Row) => (
+                                <p key={a.id}>
+                                  {a.reason} · {a.explanation || "等待复核"}
+                                </p>
+                              ))}
+                            </article>
+                          ))}
+                        </details>
+                      )}
                       {g.attempts.filter((a: Row) => a.result).map(report)}
                       <h2>三段复盘</h2>
                       {button("刷新记录", () => load(g.id))}
