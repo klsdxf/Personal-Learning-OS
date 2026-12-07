@@ -898,6 +898,10 @@ function App() {
                           {g.documents.map((d: Row) => (
                             <p key={d.id}>
                               {d.title} · {d.status}{" "}
+                              {["queued", "failed_retryable"].includes(d.status) &&
+                                button("取消解析", () => cmd("jobs/" + d.job_id + "/cancel", {}))}
+                              {d.status === "failed_retryable" &&
+                                button("重试解析", () => cmd("jobs/" + d.job_id + "/retry", {}))}
                               {button("删除资料", async () => {
                                 await cmd("documents/" + d.id, {}, "DELETE");
                                 H([]);

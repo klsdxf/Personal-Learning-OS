@@ -12,6 +12,7 @@ from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from .db import digest, fail, now, tx, uid
+from .contracts import EventPage, LearningSummary, Navigation
 from .extensions import enabled
 from .learning import active, find, task_for
 
@@ -307,7 +308,11 @@ def watermark(req: Request):
         return {"cursor": cursor(row[0] if row else 0)}
 
 
-@routes.get("/integration/v1/events")
+@routes.get(
+    "/integration/v1/events",
+    response_model=EventPage,
+    response_model_exclude_unset=True,
+)
 def events(req: Request, cursor: str = "", limit: int = 100):
     service(req)
     with tx() as db:
@@ -426,14 +431,14 @@ def summary(g):
     }
 
 
-@routes.get("/integration/v1/goals/{id}/summary")
+@routes.get("/integration/v1/goals/{id}/summary", response_model=LearningSummary)
 def get_summary(req: Request, id: str):
     with tx() as db:
         _, g = verify(db, req, "summary:read", id)
         return summary(g)
 
 
-@routes.post("/integration/v1/intents/resolve")
+@routes.post("/integration/v1/intents/resolve", response_model=Navigation)
 def resolve(req: Request, p: dict):
     with tx(True) as db:
         c, g = verify(db, req, "intent:resolve", p.get("goal_id"))

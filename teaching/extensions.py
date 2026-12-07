@@ -63,37 +63,6 @@ def edge(g, p):
     return row
 
 
-def index_document(g, p):
-    doc = find(g["documents"], p["id"])
-    chunks = []
-    pages = p.get("pages")
-    if pages is None:
-        if p.get("format") == "pdf":
-            import base64
-            import io
-            from pypdf import PdfReader
-
-            reader = PdfReader(
-                io.BytesIO(base64.b64decode(p["content"], validate=True))
-            )
-            if len(reader.pages) > 200:
-                fail("PAGE_LIMIT")
-            pages = [page.extract_text() or "" for page in reader.pages]
-        else:
-            pages = [p["content"]]
-    for page, body in enumerate(pages, 1):
-        for offset in range(0, len(body), 800):
-            chunks.append(
-                {
-                    "id": uid(),
-                    "page": page,
-                    "offset": offset,
-                    "text": body[offset : offset + 800],
-                }
-            )
-    doc.update(chunks=chunks, status="indexed")
-
-
 def search(g, query):
     feature("documents")
     terms = re.findall(r"[a-z0-9_]+|[\u3400-\u9fff]", query.lower())

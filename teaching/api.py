@@ -616,12 +616,13 @@ def mutate(db, g, domain, id, act, p, method):
             "document",
             now(),
         )
-        g["documents"].remove(find(g["documents"], id))
+        doc = find(g["documents"], id)
+        g["documents"].remove(doc)
         integration.forget_reference(db, g, id, "document")
         db.sql(
-            "DELETE FROM job WHERE goal_id=? AND kind='index' AND payload LIKE ?",
+            "DELETE FROM job WHERE goal_id=? AND kind='index' AND id=?",
             g["id"],
-            "%" + id + "%",
+            doc["job_id"],
         )
         return {"deleted": id}
     if domain == "goals" and act == "documents":
@@ -686,7 +687,9 @@ def mutate(db, g, domain, id, act, p, method):
     fail("INVALID_ACTION")
 
 
-@app.api_route(API + "/{path:path}", methods=["POST", "PATCH", "DELETE"])
+@app.post(API + "/{path:path}", operation_id="teaching_post_command")
+@app.patch(API + "/{path:path}", operation_id="teaching_patch_command")
+@app.delete(API + "/{path:path}", operation_id="teaching_delete_command")
 def command(
     path: str, req: Request, response: Response, p: dict = Body(default_factory=dict)
 ):
@@ -757,17 +760,51 @@ def command(
                 ):
                     fail("NOT_RETRYABLE", 409)
                 return {"id": id, "status": "pending"}
-            if domain == "jobs" and act == "retry":
-                if (
-                    db.sql(
-                        "UPDATE job SET status='pending' WHERE id=? AND owner=? AND status='failed_retryable'",
-                        id,
-                        owner,
-                    ).rowcount
-                    != 1
-                ):
+            if domain == "jobs" and act in ("cancel", "retry") and req.method == "POST":
+                row = db.sql(
+                    "SELECT kind,status,goal_id,payload FROM job WHERE id=? AND owner=?",
+                    id,
+                    owner,
+                ).fetchone()
+                if not row:
                     fail("NOT_FOUND", 404)
-                return {"id": id, "status": "pending"}
+                kind, status, gid, raw = row
+                if act == "cancel":
+                    if kind != "index" or status not in (
+                        "pending",
+                        "running",
+                        "failed_retryable",
+                    ):
+                        fail("NOT_CANCELLABLE", 409)
+                    status = "cancelled"
+                    db.sql("DELETE FROM index_lease WHERE id=?", id)
+                    db.sql(
+                        "UPDATE job SET status=?,payload='{}' WHERE id=?", status, id
+                    )
+                else:
+                    if status != "failed_retryable":
+                        fail("NOT_RETRYABLE", 409)
+                    status = "pending"
+                    db.sql("UPDATE job SET status=? WHERE id=?", status, id)
+                if kind == "index":
+                    feature("documents")
+                    goal = db.goal(owner, gid)
+                    find(goal["documents"], json.loads(raw)["id"])["status"] = (
+                        "queued" if status == "pending" else status
+                    )
+                    goal["version"] += 1
+                    db.save(goal)
+                result = {"id": id, "status": status}
+                db.sql(
+                    "INSERT INTO receipt VALUES(?,?,?,?,?,?)",
+                    owner,
+                    op,
+                    key,
+                    fingerprint,
+                    json.dumps(result),
+                    gid,
+                )
+                return result
             if not id and domain in ("concept-edges", "documents", "executions"):
                 domain, id, act = "goals", p.get("goal_id", ""), domain
             g = owned(db, owner, domain, id)

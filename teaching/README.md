@@ -60,4 +60,8 @@ python -m unittest teaching.test_workflow -v
 
 指定 `TEACHING_TEST_DATABASE_URL` 后，每个用例在临时 PostgreSQL schema 中运行。指定 `TEACHING_TEST_IMAGE` 后，增加真实 Docker 执行队列用例。浏览器验收先构建 web，安装 Playwright 和 Chromium 或本机 Edge，再设置 `TEACHING_BROWSER_TEST=1`、可选 `TEACHING_BROWSER_CHANNEL=msedge`，运行 `python -m unittest teaching.test_browser -v`。浏览器用例使用一次性数据库，检查桌面提交后通过移动尺寸的另一会话登录，读回同一报告。
 
+资料解析在独立子进程运行，单次限时 25 秒。解析期间可取消或删除资料。worker 中断后，其他 worker 可在 60 秒租约到期后接手。通过工作台的「重试解析」可重新执行失败任务。
+
+教学服务在 `/openapi.json` 提供摘要、事件和导航的类型定义。工作区包含 `companion` 时，安装 `httpx` 和 `cryptography`，设置 `TEACHING_HTTPS_TEST=1`，再运行 `python -m unittest teaching.test_https -v`。该用例启动两个独立 HTTPS 服务，使用临时证书验证授权、摘要、事件消费、重复投递和撤权。
+
 当前验收覆盖固定课程和本地教学身份链。更换课程或接入外部模型时应重新审核案例及评分锚点。跨系统的生产身份、外部模型预算、生产备份保留周期以及公网多租户沙箱仍需按部署环境验收。

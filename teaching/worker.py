@@ -1,12 +1,14 @@
 import json
 import logging
+import subprocess
+import sys
 import time
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from .db import init, tx, now
-from .extensions import index_document, enabled
+from .db import init, tx, now, uid
+from .extensions import enabled
 from .learning import event, review
 
 
@@ -40,8 +42,6 @@ def project(state):
 
         for record in state["goal"]["reviews"]:
             project_memory(state["goal"], record)
-    elif state["kind"] == "index":
-        index_document(state["goal"], state["payload"])
     else:
         raise ValueError("Unknown job")
     return {}
@@ -57,8 +57,15 @@ workflow = graph.compile()
 def tick():
     with tx(True) as db:
         # All writers acquire the account lock before reading or replacing a goal.
+        ready = "(status='pending' OR (status='running' AND kind='index' AND id IN (SELECT id FROM index_lease WHERE expires<=?)))"
+        cutoff = int(time.time())
+        skip_index = "" if "documents" in enabled() else " AND kind<>'index'"
         row = db.sql(
-            "SELECT id,owner,goal_id,kind,payload FROM job WHERE status='pending' ORDER BY created,id LIMIT 1"
+            "SELECT id,owner,goal_id,kind,payload FROM job WHERE "
+            + ready
+            + skip_index
+            + " ORDER BY created,id LIMIT 1",
+            cutoff,
         ).fetchone()
         if not row:
             return False
@@ -67,71 +74,123 @@ def tick():
             db.sql("SELECT id FROM account WHERE id=? FOR UPDATE", owner)
         if (
             db.sql(
-                "UPDATE job SET status='running' WHERE id=? AND status='pending'", id
+                "UPDATE job SET status='running' WHERE id=? AND " + ready, id, cutoff
             ).rowcount
             != 1
         ):
             return True
-        if kind == "purge_goal":
-            db.sql(
-                "DELETE FROM goal WHERE owner=? AND id=?", owner, json.loads(raw)["id"]
-            )
-            db.sql("UPDATE job SET status='completed',payload='{}' WHERE id=?", id)
-            return True
-        if kind == "export":
-            goals = db.all_goals(owner)
-            for goal in goals:
-                goal["attachments"] = [
-                    {"id": r[0], "mime": r[1], "base64": r[2]}
-                    for r in db.sql(
-                        "SELECT id,mime,encoded FROM attachment WHERE owner=? AND goal_id=?",
-                        owner,
-                        goal["id"],
-                    )
-                ]
-            profiles = [
-                {"id": r[0], "fields": json.loads(r[1]), "created": r[2]}
-                for r in db.sql(
-                    "SELECT id,fields,created FROM global_profile WHERE owner=? ORDER BY created",
-                    owner,
-                )
-            ]
-            data = {"goals": goals, "global_profiles": profiles}
-            if json.loads(raw)["format"] == "markdown":
-                data = {
-                    "content": "# 通用画像\n"
-                    + json.dumps(profiles, ensure_ascii=False, indent=2)
-                    + "\n\n"
-                    + "\n\n".join(
-                        "# "
-                        + g["objective"]
-                        + "\n\n"
-                        + json.dumps(g, ensure_ascii=False, indent=2)
-                        for g in goals
-                    )
-                }
-            db.sql(
-                "UPDATE job SET status='completed',payload=? WHERE id=?",
-                json.dumps({"expires": time.time() + 600, "data": data}),
-                id,
-            )
+        if kind != "index":
+            return commit_job(db, row)
+        token = uid()
+        db.sql(
+            "INSERT INTO index_lease VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET token=excluded.token,expires=excluded.expires",
+            id,
+            token,
+            int(time.time()) + 60,
+        )
+    return finish_index(id, owner, gid, raw, token)
+
+
+def parse_document(raw):
+    process = subprocess.run(
+        [sys.executable, "-m", "teaching.document_parse"],
+        input=raw.encode(),
+        capture_output=True,
+        check=True,
+        timeout=25,
+    )
+    return json.loads(process.stdout)
+
+
+def finish_index(id, owner, gid, raw, token):
+    chunks = None
+    try:
+        chunks = parse_document(raw)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        logging.warning("Document parsing failed for job %s", id)
+    with tx(True) as db:
+        if db.pg:
+            db.sql("SELECT id FROM account WHERE id=? FOR UPDATE", owner)
+        if not db.sql(
+            "SELECT 1 FROM job JOIN index_lease USING(id) WHERE id=? AND status='running' AND token=?",
+            id,
+            token,
+        ).fetchone():
             return True
         g = db.goal(owner, gid)
-        start_at = len(g["history"])
-        try:
-            workflow.invoke(
-                {"db": db, "goal": g, "kind": kind, "payload": json.loads(raw)}
-            )
-        except Exception:
-            logging.exception("Projection failed for job %s", id)
-            db.sql("UPDATE job SET status='failed_retryable' WHERE id=?", id)
-            return True
-        g["version"] += 1
-        from .integration import distribute
+        from .learning import find
 
-        distribute(db, g, start_at)
+        doc = find(g["documents"], json.loads(raw)["id"])
+        if chunks is None:
+            doc["status"] = "failed_retryable"
+            db.sql("UPDATE job SET status='failed_retryable' WHERE id=?", id)
+        else:
+            doc.update(chunks=chunks, status="indexed")
+            db.sql("UPDATE job SET status='completed',payload='{}' WHERE id=?", id)
+        db.sql("DELETE FROM index_lease WHERE id=?", id)
+        g["version"] += 1
         db.save(g)
+    return True
+
+
+def commit_job(db, row):
+    id, owner, gid, kind, raw = row
+    if kind == "purge_goal":
+        db.sql("DELETE FROM goal WHERE owner=? AND id=?", owner, json.loads(raw)["id"])
         db.sql("UPDATE job SET status='completed',payload='{}' WHERE id=?", id)
+        return True
+    if kind == "export":
+        goals = db.all_goals(owner)
+        for goal in goals:
+            goal["attachments"] = [
+                {"id": r[0], "mime": r[1], "base64": r[2]}
+                for r in db.sql(
+                    "SELECT id,mime,encoded FROM attachment WHERE owner=? AND goal_id=?",
+                    owner,
+                    goal["id"],
+                )
+            ]
+        profiles = [
+            {"id": r[0], "fields": json.loads(r[1]), "created": r[2]}
+            for r in db.sql(
+                "SELECT id,fields,created FROM global_profile WHERE owner=? ORDER BY created",
+                owner,
+            )
+        ]
+        data = {"goals": goals, "global_profiles": profiles}
+        if json.loads(raw)["format"] == "markdown":
+            data = {
+                "content": "# 通用画像\n"
+                + json.dumps(profiles, ensure_ascii=False, indent=2)
+                + "\n\n"
+                + "\n\n".join(
+                    "# "
+                    + g["objective"]
+                    + "\n\n"
+                    + json.dumps(g, ensure_ascii=False, indent=2)
+                    for g in goals
+                )
+            }
+        db.sql(
+            "UPDATE job SET status='completed',payload=? WHERE id=?",
+            json.dumps({"expires": time.time() + 600, "data": data}),
+            id,
+        )
+        return True
+    g = db.goal(owner, gid)
+    start_at = len(g["history"])
+    try:
+        workflow.invoke({"db": db, "goal": g, "kind": kind, "payload": json.loads(raw)})
+    except Exception:
+        logging.exception("Projection failed for job %s", id)
+        db.sql("UPDATE job SET status='failed_retryable' WHERE id=?", id)
+        return True
+    g["version"] += 1
+    from .integration import distribute
+
+    distribute(db, g, start_at)
+    db.save(g)
+    db.sql("UPDATE job SET status='completed',payload='{}' WHERE id=?", id)
     return True
 
 

@@ -282,7 +282,84 @@ class Workflow(unittest.TestCase):
             )
             self.assertEqual(self.state()["attempts"][-1]["result"]["status"], "passed")
 
+    def test_index_cancellation_expired_lease_and_retry(self):
+        from threading import Event
+
+        def upload():
+            return self.write(
+                "documents", {"title": "资料", "text": "练习记录", "goal_id": self.id}
+            )
+
+        for action in ("cancel", "delete", "replace"):
+            with self.subTest(action=action):
+                doc = upload()
+                jid = doc["job_id"]
+                started, release = Event(), Event()
+
+                def waiting(raw):
+                    started.set()
+                    if not release.wait(10):
+                        raise ValueError("timeout")
+                    return [{"id": "stale", "page": 1, "offset": 0, "text": "obsolete"}]
+
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    with patch.object(worker, "parse_document", side_effect=waiting):
+                        future = pool.submit(worker.tick)
+                        try:
+                            self.assertTrue(started.wait(10))
+                            if action == "cancel":
+                                path = "jobs/" + jid + "/cancel"
+                                result = self.call(path, {}, key="cancel-once")
+                                self.assertEqual(
+                                    result, self.call(path, {}, key="cancel-once")
+                                )
+                            elif action == "delete":
+                                self.write("documents/" + doc["id"], method="DELETE")
+                            else:
+                                with tx(True) as db:
+                                    db.sql(
+                                        "UPDATE index_lease SET expires=0 WHERE id=?",
+                                        jid,
+                                    )
+                                with patch.object(
+                                    worker,
+                                    "parse_document",
+                                    return_value=[
+                                        {
+                                            "id": "winner",
+                                            "page": 1,
+                                            "offset": 0,
+                                            "text": "练习记录",
+                                        }
+                                    ],
+                                ):
+                                    self.assertTrue(worker.tick())
+                        finally:
+                            release.set()
+                        self.assertTrue(future.result(timeout=10))
+                rows = [r for r in self.state()["documents"] if r["id"] == doc["id"]]
+                if action == "delete":
+                    self.assertEqual(rows, [])
+                elif action == "cancel":
+                    self.assertEqual(
+                        (rows[0]["status"], rows[0]["chunks"]), ("cancelled", [])
+                    )
+                else:
+                    self.assertEqual(rows[0]["chunks"][0]["id"], "winner")
+        doc = upload()
+        with patch.object(worker, "parse_document", side_effect=ValueError):
+            worker.tick()
+        path = "jobs/" + doc["job_id"] + "/retry"
+        result = self.call(path, {}, key="retry-once")
+        self.assertEqual(result, self.call(path, {}, key="retry-once"))
+        self.assertEqual(self.state()["documents"][-1]["status"], "queued")
+        worker.tick()
+        self.assertEqual(self.state()["documents"][-1]["status"], "indexed")
+
     def test_integration(self):
+        schemas = app.openapi()["components"]["schemas"]
+        self.assertIn("mastery_summary", schemas["LearningSummary"]["required"])
+        self.assertIn("aggregate_version", schemas["TeachingEvent"]["required"])
         p = self.route()
         grant = self.write(
             self.path("authorize"),
@@ -486,6 +563,33 @@ class Workflow(unittest.TestCase):
             (revised["required"], revised["rubric"]["level"], revised["depends_on"]),
             (False, "L4", []),
         )
+
+    def test_worker_process_dies_between_fact_write_and_job_completion(self):
+        import subprocess
+        import sys
+
+        run = self.action(self.run_task(), "assess")
+        run = self.action(run, "submit", {"answer": self.answer(run)})
+        report = self.state()["attempts"][0]["result"]
+        self.action(run, "end")
+        script = """import os
+from teaching import db,worker
+save=db.Store.save
+def stop_after_write(store,goal):
+    save(store,goal)
+    os._exit(23)
+db.Store.save=stop_after_write
+worker.tick()
+"""
+        killed = subprocess.run([sys.executable, "-c", script], timeout=20)
+        self.assertEqual(killed.returncode, 23)
+        restored = self.state()
+        self.assertEqual(restored["attempts"][0]["result"], report)
+        self.assertFalse(restored["reviews"])
+        self.assertEqual(restored["runs"][0]["node"], "completed")
+        self.assertTrue(worker.tick())
+        self.assertFalse(worker.tick())
+        self.assertEqual(len(self.state()["reviews"]), 1)
 
     def test_rubric_counterexamples(self):
         task = {"key": "branch-1"}
