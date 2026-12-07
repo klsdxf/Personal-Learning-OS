@@ -51,6 +51,8 @@ python -m uvicorn teaching.api:app --host 127.0.0.1 --port 8000
 
 ## 回归
 
+恢复备份前，在权威库运行 `python -m teaching.recovery export privacy-ledger.json`，将最新清单保存在备份之外的受保护位置。清单包含目标、账户、资料和记忆删除标记、记忆抑制选择和撤销的授权代次。复制数据库到离线恢复实例后，将 `DATABASE_URL` 或 `LEARNING_DB` 指向该实例，再执行 `python -m teaching.recovery replay privacy-ledger.json`。回放在一个事务内清除相关记录及旧导出，可重复执行。确认完成后再启动 API 和 worker。回退事件流水位时应更换教学签名密钥，让消费者使用新水位重新获取已授权快照。可用 `python -m unittest teaching.test_recovery -v` 重跑副本恢复演练。
+
 ```powershell
 python -m pip install httpx
 python -m unittest teaching.test_workflow -v

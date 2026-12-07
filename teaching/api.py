@@ -554,6 +554,12 @@ def mutate(db, g, domain, id, act, p, method):
                 value=string(p, "value"), corrected=True, reason=string(p, "reason")
             )
         elif method == "DELETE":
+            db.sql(
+                "INSERT INTO deleted_scope VALUES(?,?,?) ON CONFLICT DO NOTHING",
+                id,
+                "memory",
+                now(),
+            )
             g["suppressed"].append(row["key"])
             g["memories"].remove(row)
             return {"deleted": id}
@@ -562,6 +568,12 @@ def mutate(db, g, domain, id, act, p, method):
         return row
     if domain == "documents" and method == "DELETE":
         feature("documents")
+        db.sql(
+            "INSERT INTO deleted_scope VALUES(?,?,?) ON CONFLICT DO NOTHING",
+            id,
+            "document",
+            now(),
+        )
         g["documents"].remove(find(g["documents"], id))
         db.sql(
             "DELETE FROM job WHERE goal_id=? AND kind='index' AND payload LIKE ?",
