@@ -51,6 +51,12 @@ python -m uvicorn teaching.api:app --host 127.0.0.1 --port 8000
 
 客户端以 client secret 作 Bearer 凭据，向 `POST /integration/v1/token` 提交 authorization_code 或 refresh_token。授权码一次有效，刷新时轮换刷新令牌，访问令牌有效期五分钟。学习摘要使用 summary:read，导航解析使用 intent:resolve。撤权立即阻止旧令牌读取。事件消费者使用单独的 event secret，先读 watermark，再拉取 events 并提交 ack。教学服务独立启动。
 
+## 运行指标
+
+在教学服务环境中运行 `python -m teaching.operations`，可查看队列中各类作业的数量和最老作业年龄、尚未完成的复盘及记忆投影作业数，以及案例候选的生成数和拒绝数。首次闭环按学习者去重，分母为开始过教学轮次的人数，分子为已有常规任务验收结果并完成该轮复盘的人数。快照覆盖当前保留的数据；早期没有审核次数的案例不计入候选数。
+
+API 返回 `X-Trace-Id`，错误体使用同一标识。Docker 教学 API 的结构化请求日志包含操作名、获权访问的 run 编号、HTTP 状态、耗时和时间，不记录请求正文或查询串。使用 `docker compose -f compose.teaching.yaml logs --since 24h --no-color api | python -m teaching.operations --recovery-log` 可统计最近一天已通过归属检查的检查点恢复请求和成功率。按 trace_id 去重并排除幂等重放。零请求时成功率为 null。内置确定性课程的模型用量为零，run 上下文保存供应方式、题面修订和用量。
+
 ## 回归
 
 恢复备份前，在权威库运行 `python -m teaching.recovery export privacy-ledger.json`，将最新清单保存在备份之外的受保护位置。清单包含目标、账户、资料和记忆删除标记、记忆抑制选择和撤销的授权代次。复制数据库到离线恢复实例后，将 `DATABASE_URL` 或 `LEARNING_DB` 指向该实例，再执行 `python -m teaching.recovery replay privacy-ledger.json`。回放在一个事务内清除相关记录及旧导出，可重复执行。确认完成后再启动 API 和 worker。回退事件流水位时应更换教学签名密钥，让消费者使用新水位重新获取已授权快照。可用 `python -m unittest teaching.test_recovery -v` 重跑副本恢复演练。

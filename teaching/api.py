@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import time
@@ -11,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import Body, FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -65,25 +67,76 @@ API = "/api/v1"
 
 
 @app.exception_handler(HTTPException)
-async def error(_, exc):
+async def error(request, exc):
     return JSONResponse(
-        {"code": exc.detail, "trace_id": uid(), "retryable": exc.status_code >= 500},
+        {
+            "code": exc.detail,
+            "trace_id": request.state.trace_id,
+            "retryable": exc.status_code >= 500,
+        },
         exc.status_code,
+        headers=exc.headers,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, exc):
+    return JSONResponse(
+        {
+            "code": "INVALID_REQUEST",
+            "trace_id": request.state.trace_id,
+            "retryable": False,
+        },
+        422,
     )
 
 
 @app.middleware("http")
 async def origin_guard(request, call_next):
+    started = time.perf_counter()
+    trace_id = uid()
+    request.state.trace_id = trace_id
     origin = request.headers.get("origin")
     if (
         request.method not in ("GET", "HEAD", "OPTIONS")
         and origin
         and urlsplit(origin).netloc != request.headers.get("host")
     ):
-        return JSONResponse({"code": "INVALID_ORIGIN"}, 403)
-    response = await call_next(request)
+        response = JSONResponse(
+            {"code": "INVALID_ORIGIN", "trace_id": trace_id, "retryable": False}, 403
+        )
+    else:
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            logging.getLogger("uvicorn.error").error(
+                "teaching failure trace_id=%s exception=%s",
+                trace_id,
+                type(exc).__name__,
+            )
+            response = JSONResponse(
+                {"code": "INTERNAL_ERROR", "trace_id": trace_id, "retryable": True}, 500
+            )
+    response.headers["X-Trace-Id"] = trace_id
     if request.url.path.startswith(("/api/", "/integration/")):
         response.headers["Cache-Control"] = "no-store"
+        operation = getattr(request.state, "operation", None) or getattr(
+            request.scope.get("route"), "name", "unmatched"
+        )
+        logging.getLogger("uvicorn.error").info(
+            json.dumps(
+                {
+                    "event": "teaching.request",
+                    "at": now(),
+                    "trace_id": trace_id,
+                    "operation": operation,
+                    "replayed": getattr(request.state, "replayed", False),
+                    "run_id": getattr(request.state, "run_id", None),
+                    "status": response.status_code,
+                    "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
+                }
+            )
+        )
     return response
 
 
@@ -782,6 +835,8 @@ def command(
 ):
     parts = path.split("/")
     domain, id, act = (parts + ["", ""])[:3]
+    if domain == "runs" and act == "recover":
+        req.state.operation = "recover_run"
     if len(parts) > 3:
         fail("NOT_FOUND", 404)
     key = req.headers.get("idempotency-key", "")
@@ -800,6 +855,7 @@ def command(
         if old:
             if old[0] != fingerprint:
                 fail("IDEMPOTENCY_CONFLICT", 409)
+            req.state.replayed = True
             return json.loads(old[1])
         if path == "account" and req.method == "DELETE":
             integration.forget_account(db, owner)
@@ -898,12 +954,13 @@ def command(
             version = g["version"]
             if domain == "runs":
                 version = find(g["runs"], id)["version"]
+                req.state.run_id = id
             if version != p.get("expected_version"):
                 return JSONResponse(
                     {
                         "code": "STALE_VERSION",
                         "retryable": False,
-                        "trace_id": uid(),
+                        "trace_id": req.state.trace_id,
                         "current_version": version,
                         "state_path": API + "/goals/" + g["id"],
                     },

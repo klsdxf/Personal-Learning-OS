@@ -362,12 +362,13 @@ def choose_lesson(task):
         return lesson(task), "teach"
     except CaseReviewFailed as exc:
         return {
+            "id": uid(),
             "quality": {
                 "version": "routing-review-2",
                 "status": "failed",
                 "attempts": len(exc.reasons),
                 "previous_failures": exc.reasons,
-            }
+            },
         }, "case_failed"
 
 
@@ -424,6 +425,9 @@ def start(g, task_id, p, review_schedule=None):
         "profile_id": g.get("profile_id"),
         "plan_id": g["active_plan_id"],
         "rubric_revision": t["rubric"]["revision"],
+        "provider": "routing-local",
+        "prompt_revision": "routing-prompts-1",
+        "model_tokens": 0,
         "evidence_ids": [a["id"] for a in records[-4:]],
         "memory_ids": [
             m["id"]

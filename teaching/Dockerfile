@@ -12,5 +12,5 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY teaching/ /app/teaching/
 COPY --from=frontend /web/dist /app/web/dist
 USER 65534:65534
-CMD ["uvicorn","teaching.api:app","--host","0.0.0.0","--port","8000"]
+CMD ["uvicorn","teaching.api:app","--host","0.0.0.0","--port","8000","--no-access-log"]
 

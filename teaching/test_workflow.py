@@ -136,6 +136,17 @@ class Workflow(unittest.TestCase):
         self.assertTrue(self.state()["attempts"][1]["result"]["demonstrated"])
         original = self.state()["attempts"][1]["result"]
         self.action(r, "end")
+        from teaching.operations import snapshot
+
+        outstanding = snapshot()
+        self.assertEqual(outstanding["outstanding_projection_jobs"], 1)
+        self.assertGreaterEqual(
+            outstanding["jobs"]["review"]["pending"]["oldest_seconds"], 0
+        )
+        self.assertEqual(
+            outstanding["first_loop"],
+            {"started_learners": 1, "assessed_and_reviewed_learners": 0},
+        )
         with (
             self.assertLogs(level="ERROR"),
             patch.object(worker, "review", side_effect=ValueError("synthetic failure")),
@@ -144,6 +155,10 @@ class Workflow(unittest.TestCase):
         self.assertEqual(original, self.state()["attempts"][1]["result"])
         self.call("jobs/" + self.state()["runs"][0]["review_job"] + "/retry", {})
         self.assertTrue(worker.tick())
+        finished = snapshot()
+        self.assertEqual(finished["outstanding_projection_jobs"], 0)
+        self.assertEqual(finished["first_loop"]["assessed_and_reviewed_learners"], 1)
+        self.assertGreaterEqual(finished["case_review"]["generated_candidates"], 1)
         g = self.state()
         self.assertEqual(len(g["reviews"][0]["sections"]), 3)
         self.write("memories/" + g["memories"][0]["id"], method="DELETE")
@@ -193,12 +208,28 @@ class Workflow(unittest.TestCase):
         damage_wait(run)
         self.assertTrue(self.state()["runs"][-1]["recovery_required"])
         path = "runs/" + run["id"] + "/recover"
-        replacement = self.call(
-            path, {"expected_version": run["version"]}, key="restore"
-        )
+        with self.assertLogs("uvicorn.error", level="INFO") as captured:
+            bad = self.client.post(
+                "/api/v1/" + path + "?hidden=private-marker",
+                json={"expected_version": 0, "reason": "private-marker"},
+                headers={"Idempotency-Key": "bad-restore"},
+            )
+            self.assertEqual(bad.status_code, 409)
+            self.assertEqual(bad.json()["trace_id"], bad.headers["X-Trace-Id"])
+            replacement = self.call(
+                path, {"expected_version": run["version"]}, key="restore"
+            )
+            self.assertEqual(
+                self.call(path, {"expected_version": run["version"]}, key="restore"),
+                replacement,
+            )
+        from teaching.operations import recovery_counts
+
+        self.assertNotIn("private-marker", str(captured.output))
+        self.assertIn(bad.json()["trace_id"], str(captured.output))
         self.assertEqual(
-            self.call(path, {"expected_version": run["version"]}, key="restore"),
-            replacement,
+            recovery_counts(captured.output * 2),
+            {"requests": 2, "successful": 1, "success_rate": 0.5},
         )
         self.assertEqual(replacement["recovered_checkpoint_id"], run["wait_id"])
         self.assertEqual(replacement["attempt_id"], attempt_id)
