@@ -319,11 +319,13 @@ def start(g, task_id, p, review_schedule=None):
         and not p.get("accept_risk")
     ):
         fail("PREREQUISITE_RISK")
+    relevant_keys = {t["key"], *(task_for(g, dep)["key"] for dep in t["depends_on"])}
     records = [
         a
         for a in g["attempts"]
         if "result" in a
-        and task_for(g, a["task_id"])["key"] == t["key"]
+        and a["status"] == "graded"
+        and task_for(g, a["task_id"])["key"] in relevant_keys
         and a["result"]["level"] == t["rubric"]["level"]
     ]
     context = {
@@ -339,7 +341,7 @@ def start(g, task_id, p, review_schedule=None):
             and g.get("memory_enabled", True)
         ],
         "omitted_count": max(0, len(records) - 4),
-        "trim_reason": "保留最近四次同概念验收",
+        "trim_reason": "保留当前任务及直接先修任务最近四次同层级验收",
         "strategy": g["strategy"],
     }
     material, node = choose_lesson(t)

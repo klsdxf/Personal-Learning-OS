@@ -162,6 +162,34 @@ function App() {
       (r: Row) => r.node !== "completed" && r.node !== "paused",
     ) || g?.runs.findLast((r: Row) => r.node === "paused");
   const attempt = run && g?.attempts.find((a: Row) => a.id === run.attempt_id);
+  useEffect(() => {
+    if (
+      !run ||
+      run.node === "paused" ||
+      g?.status !== "active" ||
+      tab !== "工作台"
+    )
+      return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        api("runs/" + run.id + "/heartbeat", "POST", {
+          expected_version: run.version,
+        }).catch(() => {});
+      }
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, [run?.id, run?.version, run?.node, g?.status, tab]);
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (!g || params.get("goal") !== g.id || tab !== params.get("tab")) return;
+    const version = params.get("plan_version");
+    if (version !== null && Number(version) !== (g.plan_version || 0)) {
+      E("该入口的路线已更新，请在当前路线重新选择任务。");
+      return;
+    }
+    const target = params.get("target");
+    if (target) document.getElementById("learning-" + target)?.focus();
+  }, [g?.id, tab]);
   function action(a: string, p: Row = {}) {
     return cmd("runs/" + run.id + "/actions", {
       expected_version: run.version,
@@ -253,6 +281,7 @@ function App() {
                 const p = new URLSearchParams(location.search);
                 await load(p.get("goal_id") || p.get("goal") || undefined);
                 if (location.pathname.endsWith("/companion")) T("设置");
+                else T(p.get("tab") || "工作台");
               },
               <>
                 <label>
@@ -531,7 +560,11 @@ function App() {
                                 }
                               />
                               {plan.tasks.map((t: Row) => (
-                                <article key={t.id}>
+                                <article
+                                  key={t.id}
+                                  id={"learning-" + t.id}
+                                  tabIndex={-1}
+                                >
                                   <small>
                                     {name(t.status)} · {t.minutes} 分钟
                                   </small>
@@ -556,7 +589,9 @@ function App() {
                           )}
                           {run && (
                             <>
-                              <h2>{name(run.node)}</h2>
+                              <h2 id={"learning-" + run.task_id} tabIndex={-1}>
+                                {name(run.node)}
+                              </h2>
                               {plan?.tasks
                                 .find((t: Row) => t.id === run.task_id)
                                 ?.questions?.map((q: Row) => (
@@ -567,6 +602,20 @@ function App() {
                               {run.node === "teach" && (
                                 <>
                                   <p>{strategies[g.strategy]}</p>
+                                  {run.context?.evidence_ids?.length > 0 && (
+                                    <details>
+                                      <summary>查看本轮引用的验收记录</summary>
+                                      {g.attempts
+                                        .filter(
+                                          (a: Row) =>
+                                            a.result &&
+                                            run.context.evidence_ids.includes(
+                                              a.id,
+                                            ),
+                                        )
+                                        .map(report)}
+                                    </details>
+                                  )}
                                   <article>
                                     <p>{run.lesson.prompt}</p>
                                     <p>
@@ -716,7 +765,11 @@ function App() {
                           </p>
                         ))}
                       {g.reviews.map((r: Row) => (
-                        <article key={r.id}>
+                        <article
+                          key={r.id}
+                          id={"learning-" + r.id}
+                          tabIndex={-1}
+                        >
                           {r.sections.map((s: Row) => (
                             <p key={s.name}>
                               <b>{s.name}</b> · {s.text}（{s.kind}）
@@ -898,10 +951,16 @@ function App() {
                           {g.documents.map((d: Row) => (
                             <p key={d.id}>
                               {d.title} · {d.status}{" "}
-                              {["queued", "failed_retryable"].includes(d.status) &&
-                                button("取消解析", () => cmd("jobs/" + d.job_id + "/cancel", {}))}
+                              {["queued", "failed_retryable"].includes(
+                                d.status,
+                              ) &&
+                                button("取消解析", () =>
+                                  cmd("jobs/" + d.job_id + "/cancel", {}),
+                                )}
                               {d.status === "failed_retryable" &&
-                                button("重试解析", () => cmd("jobs/" + d.job_id + "/retry", {}))}
+                                button("重试解析", () =>
+                                  cmd("jobs/" + d.job_id + "/retry", {}),
+                                )}
                               {button("删除资料", async () => {
                                 await cmd("documents/" + d.id, {}, "DELETE");
                                 H([]);
@@ -974,7 +1033,11 @@ function App() {
                         <>
                           <h2>复习排程</h2>
                           {g.schedules.map((s: Row) => (
-                            <article key={s.id}>
+                            <article
+                              key={s.id}
+                              id={"learning-" + s.id}
+                              tabIndex={-1}
+                            >
                               {s.key} · {s.level} ·{" "}
                               {new Date(s.due_at).toLocaleDateString()}{" "}
                               {form(

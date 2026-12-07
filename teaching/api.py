@@ -532,6 +532,8 @@ def mutate(db, g, domain, id, act, p, method):
         return result
     if domain == "runs" and act == "heartbeat":
         r = find(g["runs"], id)
+        if g["status"] != "active" or r["node"] in ("paused", "completed"):
+            fail("INACTIVE_RUN", 409)
         r["heartbeat_at"] = now()
         return {"node": r["node"], "heartbeat_at": r["heartbeat_at"]}
     if domain == "attempts" and act == "attachments":
@@ -852,7 +854,9 @@ def command(
                 and domain not in ("memories", "documents")
             ):
                 fail("GOAL_ARCHIVED", 409)
-            g["version"] += 1
+            heartbeat = (domain, act) == ("runs", "heartbeat")
+            if not heartbeat:
+                g["version"] += 1
             start_at = len(g["history"])
             allowed_method = (
                 "DELETE"
@@ -866,7 +870,8 @@ def command(
             if req.method != allowed_method:
                 fail("METHOD_NOT_ALLOWED", 405)
             result = mutate(db, g, domain, id, act, p, req.method)
-            event(g, act or req.method, id)
+            if not heartbeat:
+                event(g, act or req.method, id)
             if domain in ("documents", "memories") and req.method in (
                 "DELETE",
                 "PATCH",

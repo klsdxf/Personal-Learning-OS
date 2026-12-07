@@ -467,7 +467,7 @@ def resolve(req: Request, p: dict):
             find(active(g)["tasks"], target)
         elif action == "open_review":
             find(g["reviews"] + g["schedules"], target)
-            tab = "档案"
+            tab = "扩展" if any(s["id"] == target for s in g["schedules"]) else "档案"
         elif action == "request_plan_adjustment":
             tab = "档案"
         elif action != "resume_goal":
@@ -475,7 +475,14 @@ def resolve(req: Request, p: dict):
         result = {
             "status": "ready",
             "path": "/?"
-            + urlencode({"goal": g["id"], "tab": tab, "target": target or ""}),
+            + urlencode(
+                {
+                    "goal": g["id"],
+                    "tab": tab,
+                    "target": target or "",
+                    "plan_version": g.get("plan_version", 0),
+                }
+            ),
             "plan_version": p["plan_version"],
         }
         db.sql(

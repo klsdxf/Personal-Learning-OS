@@ -116,9 +116,29 @@ class BrowserAcceptance(unittest.TestCase):
                     )
                     page.get_by_role("button", name="结束本轮").click()
                     expect(page.get_by_role("heading", name="当前路线")).to_be_visible()
+                    from urllib.parse import urlencode
+
+                    gid = page.evaluate("localStorage.getItem('goal')")
+                    goal = page.request.get(origin + "/api/v1/goals/" + gid).json()
+                    schedule = goal["schedules"][0]["id"]
+                    query = urlencode(
+                        {
+                            "goal": gid,
+                            "plan_version": goal["plan_version"],
+                            "target": schedule,
+                            "tab": "扩展",
+                        }
+                    )
+                    page.goto(origin + "/?" + query)
+                    expect(page.locator("#learning-" + schedule)).to_be_focused()
+                    page.get_by_role("button", name="工作台", exact=True).click()
                     page.locator("article").filter(
                         has_text="区间判断的条件路由"
                     ).get_by_role("button", name="开始任务").click()
+                    page.get_by_text("查看本轮引用的验收记录").click()
+                    expect(
+                        page.get_by_role("heading", name="通过 · 100 分")
+                    ).to_be_visible()
                     page.get_by_role("button", name="开始验收").click()
                     page.get_by_role("button", name="查看解答").click()
                     expect(page.get_by_label("三个分支标签")).to_be_visible()

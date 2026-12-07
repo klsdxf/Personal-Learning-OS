@@ -399,6 +399,22 @@ class Workflow(unittest.TestCase):
             headers={**headers, "Idempotency-Key": "open"},
         )
         self.assertEqual(dest.status_code, 200, dest.text)
+        run = self.write("tasks/" + summary["next_task_id"] + "/runs")
+        before = self.state()
+        self.call(
+            "runs/" + run["id"] + "/heartbeat", {"expected_version": run["version"]}
+        )
+        after = self.state()
+        self.assertEqual(
+            (after["version"], after["history"]), (before["version"], before["history"])
+        )
+        self.assertEqual(
+            self.client.get(url, headers=headers).json()["activity"], "learning"
+        )
+        self.action(run, "pause")
+        self.assertEqual(
+            self.client.get(url, headers=headers).json()["activity"], "idle"
+        )
         self.write(self.path("revoke"), {"grant_id": grant["grant_id"]})
         self.assertEqual(self.client.get(url, headers=headers).status_code, 403)
         events = self.client.get(
